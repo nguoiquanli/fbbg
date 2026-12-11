@@ -143,6 +143,7 @@ final class Playback {
             mod.trace("Ignored autoplay from the outgoing Reel");
             return null;
           }
+          gesture.beforePlay(target);
           Object result = call.proceed();
           main.post(
               () -> {
@@ -173,7 +174,7 @@ final class Playback {
           boolean departed =
               target == departingPlayer && SystemClock.elapsedRealtime() < leavingUntil;
           if (target == player && !background && gesture.isCurrent(target)) {
-            gesture.recordPause(cause, target);
+            if (!Boolean.TRUE.equals(reading.get())) gesture.recordPause(cause, target);
             if (gesture.keepPlaying(cause)) return null;
           }
           Object result = call.proceed();

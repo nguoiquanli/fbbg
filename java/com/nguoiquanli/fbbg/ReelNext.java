@@ -43,9 +43,52 @@ final class ReelNext {
     return null;
   }
 
+  private final Deque<String> previousReels = new ArrayDeque<>();
+  private WeakReference<ViewGroup> historyPager = new WeakReference<>(null);
+  private String historyCurrent;
+  private String expectedPrevious;
+
   boolean previousAvailable() {
     ViewGroup current = pager();
-    return current != null && current.isAttachedToWindow() && current.canScrollVertically(-1);
+    return current != null && previousIdIn(current) != null;
+  }
+
+  private String previousIdIn(ViewGroup list) {
+    if (!list.isAttachedToWindow() || !list.canScrollVertically(-1)) return null;
+    if (historyPager.get() == list
+        && Objects.equals(historyCurrent, playback.id)
+        && !previousReels.isEmpty()) return previousReels.peekLast();
+    View page = pageIn(playback.candidates.get(playback.player), list);
+    if (page == null) return null;
+    int closest = Integer.MIN_VALUE;
+    String found = null;
+    for (Map.Entry<Object, Playback.Candidate> entry : playback.candidates.entrySet()) {
+      View other = pageIn(entry.getValue(), list);
+      if (other == null
+          || other == page
+          || other.getTop() >= page.getTop()
+          || other.getTop() <= closest) continue;
+      String id = playback.identity(entry.getKey());
+      if (id != null && !id.equals(playback.id)) {
+        found = id;
+        closest = other.getTop();
+      }
+    }
+    return found;
+  }
+
+  private void recordHandoff(ViewGroup list, String newId) {
+    if (historyPager.get() != list || !Objects.equals(historyCurrent, previousId)) {
+      previousReels.clear();
+      historyPager = new WeakReference<>(list);
+    }
+    if (direction > 0) {
+      if (previousReels.size() >= 64) previousReels.removeFirst();
+      previousReels.addLast(previousId);
+    } else if (newId.equals(previousReels.peekLast())) {
+      previousReels.removeLast();
+    }
+    historyCurrent = newId;
   }
 
   boolean available() {
@@ -167,6 +210,7 @@ final class ReelNext {
     requestedPlayer = null;
     previousPlayer = null;
     previousId = null;
+    expectedPrevious = null;
   }
 
   void checkHandoff() {
@@ -222,7 +266,9 @@ final class ReelNext {
       if (page == null || page.getTop() > center || page.getBottom() <= center) continue;
       Object candidate = entry.getKey();
       String candidateId = playback.identity(candidate);
-      if (candidateId == null || candidateId.equals(previousId) != returning) continue;
+      if (candidateId == null
+          || candidateId.equals(previousId) != returning
+          || (!returning && direction < 0 && !candidateId.equals(expectedPrevious))) continue;
       boolean candidatePlaying = Boolean.TRUE.equals(playback.invoke(playback.playing, candidate));
       if (candidatePlaying || (requestedPlayer == null && entry.getValue().lastPlay > latest)) {
         target = candidate;
@@ -245,6 +291,7 @@ final class ReelNext {
       retiredId = previousId;
       retired = new WeakReference<>(previousPlayer);
     }
+    if (!returning) recordHandoff(pager, id);
     playback.select(target, id);
     if (!playing) playback.userPaused = true;
     playback.mod.trace(
@@ -289,8 +336,12 @@ final class ReelNext {
       playback.mod.trace("Reels pager unavailable");
       return;
     }
-    if (!forward && !pager.canScrollVertically(-1)) {
-      playback.mod.trace("Previous Reel unavailable at the start of the list");
+    String previous = forward ? null : previousIdIn(pager);
+    if (!forward && previous == null) {
+      playback.mod.trace("No preceding Reel confirmed");
+      android.widget.Toast.makeText(
+              playback.context, "Không còn video trước", android.widget.Toast.LENGTH_SHORT)
+          .show();
       return;
     }
     try {
@@ -298,6 +349,7 @@ final class ReelNext {
         pendingPager = pager;
         previousPlayer = playback.player;
         previousId = playback.id;
+        expectedPrevious = previous;
         continuePlaying = !playback.userPaused;
         startedAt = SystemClock.elapsedRealtime();
         direction = forward ? 1 : -1;
