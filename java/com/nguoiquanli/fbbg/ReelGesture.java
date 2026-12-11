@@ -16,11 +16,11 @@ final class ReelGesture {
   private WeakReference<View> page;
   private float startX, startY;
   private int startTop;
-  private boolean vertical;
-  private float dragDistance;
+  private volatile boolean vertical;
   private boolean deferredAutoplay;
-  private boolean touching;
-  private long settleDeadline;
+  private volatile boolean touching;
+  private volatile Object deferredReason;
+  private volatile long settleDeadline;
   private volatile boolean visibilityPause;
   private volatile boolean otherPause;
   private final Runnable settled = () -> settle();
@@ -49,21 +49,32 @@ final class ReelGesture {
     playback.mod.trace("Reels gesture pause reason=" + reason);
   }
 
-  boolean keepPlaying(String reason) {
-    if (!reason.equals("BY_AUTOPLAY")
-        || Looper.myLooper() != Looper.getMainLooper()
+  boolean keepPlaying(String reason, Object nativeReason) {
+    if ((!reason.equals("BY_AUTOPLAY") && !reason.equals("BY_SHORT_FORM_VIDEO_INVISIBLE"))
         || otherPause
         || (!touching && android.os.SystemClock.elapsedRealtime() >= settleDeadline)) return false;
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      if (!vertical || !touching) return false;
+      Object old = target;
+      playback.main.post(
+          () -> {
+            if (old != target || playback.background) return;
+            if (!keepPlaying(reason, nativeReason))
+              playback.invoke(playback.pause, old, nativeReason);
+          });
+      return true;
+    }
     ViewGroup list = pager == null ? null : pager.get();
     View child = page == null ? null : page.get();
     if (list == null || child == null || !child.isShown() || child.getParent() != list)
       return false;
-    int displaced = Math.abs(child.getTop() - startTop);
-    if ((!vertical && displaced < 2)
-        || displaced >= list.getHeight() / 3
-        || dragDistance >= list.getHeight() / 3f) return false;
+    int center = list.getHeight() / 2;
+    if ((!vertical && Math.abs(child.getTop() - startTop) < 2)
+        || child.getTop() > center
+        || child.getBottom() <= center) return false;
     deferredAutoplay = true;
-    playback.mod.trace("Deferred autoplay pause while the same Reel occupies the page");
+    deferredReason = nativeReason;
+    playback.mod.trace("Deferred visibility pause while the same Reel is centered");
     return true;
   }
 
@@ -80,8 +91,9 @@ final class ReelGesture {
         || next.getBottom() <= list.getHeight() / 2
         || !id.equals(playback.identity(target))) return;
     Object outgoing = target;
+    Object reason = deferredReason;
     clear();
-    playback.invoke(playback.pause, outgoing, playback.reason);
+    playback.invoke(playback.pause, outgoing, reason);
   }
 
   void onTouch(MotionEvent e) {
@@ -106,7 +118,6 @@ final class ReelGesture {
       case MotionEvent.ACTION_MOVE:
         if (target == null) return;
         float dy = Math.abs(e.getY() - startY);
-        dragDistance = Math.max(dragDistance, dy);
         vertical |=
             dy > ViewConfiguration.get(playback.context).getScaledTouchSlop()
                 && dy > Math.abs(e.getX() - startX);
@@ -116,7 +127,7 @@ final class ReelGesture {
         touching = false;
         if ((vertical || deferredAutoplay) && target != null) {
           settleDeadline = android.os.SystemClock.elapsedRealtime() + 1500;
-          playback.main.postDelayed(settled, 300);
+          playback.main.postDelayed(settled, 160);
         } else clear();
         break;
       case MotionEvent.ACTION_POINTER_DOWN:
@@ -131,9 +142,9 @@ final class ReelGesture {
     visibilityPause = false;
     otherPause = false;
     vertical = false;
-    dragDistance = 0;
     touching = false;
     deferredAutoplay = false;
+    deferredReason = null;
   }
 
   private void settle() {
@@ -165,7 +176,7 @@ final class ReelGesture {
       }
     }
     if (candidate == null && android.os.SystemClock.elapsedRealtime() < settleDeadline) {
-      playback.main.postDelayed(settled, 180);
+      playback.main.postDelayed(settled, 100);
       return;
     }
     if (candidate == null && deferredAutoplay && list != null) {
@@ -174,7 +185,7 @@ final class ReelGesture {
       if (originalPage != null
           && (originalPage.getTop() > center || originalPage.getBottom() <= center)
           && id.equals(playback.identity(old)))
-        playback.invoke(playback.pause, old, playback.reason);
+        playback.invoke(playback.pause, old, deferredReason);
     }
     boolean canResume =
         candidate != null

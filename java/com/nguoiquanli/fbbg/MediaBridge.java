@@ -256,11 +256,14 @@ final class MediaBridge {
   }
 
   void handoff() {
-    if (session != null)
-      session.setPlaybackState(
-          new PlaybackState.Builder()
-              .setState(PlaybackState.STATE_BUFFERING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0)
-              .build());
+    if (session == null) return;
+    PlaybackState old = session.getController().getPlaybackState();
+    PlaybackState.Builder state =
+        old == null ? new PlaybackState.Builder() : new PlaybackState.Builder(old);
+    session.setPlaybackState(
+        state
+            .setState(PlaybackState.STATE_BUFFERING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0)
+            .build());
   }
 
   void update() {
@@ -284,9 +287,8 @@ final class MediaBridge {
       state.addCustomAction("fbbg.back", "−10 giây", rewindIcon);
       state.addCustomAction("fbbg.forward", "+10 giây", forwardIcon);
     }
-    if (playback.next.previousAvailable())
-      state.addCustomAction("fbbg.previous", "Video trước", android.R.drawable.ic_media_previous);
-    if (playback.next.available()) {
+    if (playback.next.showNavigation()) {
+      state.addCustomAction("fbbg.previous", previousLabel(), android.R.drawable.ic_media_previous);
       state.addCustomAction("fbbg.skip", "Video kế tiếp", android.R.drawable.ic_media_next);
     }
     session.setPlaybackState(
@@ -357,7 +359,7 @@ final class MediaBridge {
             + "|"
             + playing
             + "|"
-            + playback.next.available()
+            + playback.next.showNavigation()
             + "|"
             + playback.next.previousAvailable();
     if (service != null && !notificationKey.equals(lastNotification)) {
@@ -365,6 +367,10 @@ final class MediaBridge {
       ((NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE))
           .notify(NOTIFICATION, notification());
     }
+  }
+
+  private String previousLabel() {
+    return playback.next.previousAvailable() ? "Video trước" : "Không còn video trước";
   }
 
   Notification notification() {
@@ -385,12 +391,11 @@ final class MediaBridge {
     if (picture != null) b.setLargeIcon(picture);
     b.setColor(0xff1877f2).setColorized(true);
     if (session != null) {
-      boolean hasNavigation = playback.next.available();
-      boolean hasPrevious = playback.next.previousAvailable();
-      if (hasPrevious)
+      boolean hasNavigation = playback.next.showNavigation();
+      if (hasNavigation)
         b.addAction(
             new Notification.Action.Builder(
-                    android.R.drawable.ic_media_previous, "Video trước", command("previous", 6))
+                    android.R.drawable.ic_media_previous, previousLabel(), command("previous", 6))
                 .build());
       if (playback.seek != null)
         b.addAction(
@@ -416,10 +421,8 @@ final class MediaBridge {
               .setMediaSession(session.getSessionToken())
               .setShowActionsInCompactView(
                   playback.seek != null
-                      ? (hasPrevious ? new int[] {1, 2, 3} : new int[] {0, 1, 2})
-                      : (hasPrevious
-                          ? new int[] {0, 1, 2}
-                          : hasNavigation ? new int[] {0, 1} : new int[] {0})));
+                      ? (hasNavigation ? new int[] {1, 2, 3} : new int[] {0, 1, 2})
+                      : (hasNavigation ? new int[] {0, 1, 2} : new int[] {0})));
       PendingIntent activity = session.getController().getSessionActivity();
       if (activity != null) b.setContentIntent(activity);
     }

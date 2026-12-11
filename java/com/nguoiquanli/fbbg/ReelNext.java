@@ -19,12 +19,7 @@ final class ReelNext {
 
   ViewGroup pager() {
     Playback.Candidate c = playback.candidates.get(playback.player);
-    if (c == null
-        || c.view == null
-        || c.origin == null
-        || !c.origin.startsWith("fb_shorts_")
-        || c.origin.endsWith("_feed_unit")
-        || c.origin.contains("preview")) return null;
+    if (!isReel(c) || c.view == null) return null;
     View child = c.view.get();
     for (View at = child; at != null; ) {
       if (at instanceof ViewGroup
@@ -43,6 +38,47 @@ final class ReelNext {
     return null;
   }
 
+  private static boolean isReel(Playback.Candidate candidate) {
+    return candidate != null
+        && candidate.origin != null
+        && candidate.origin.startsWith("fb_shorts_")
+        && !candidate.origin.endsWith("_feed_unit")
+        && !candidate.origin.contains("preview");
+  }
+
+  boolean showNavigation() {
+    return pending() || isReel(playback.candidates.get(playback.player));
+  }
+
+  private WeakReference<ViewGroup> foregroundPager = new WeakReference<>(null);
+  private String foregroundSource, foregroundPrevious;
+  private long foregroundExpires;
+  private boolean foregroundForward;
+
+  void cancelForegroundMove() {
+    foregroundExpires = 0;
+    foregroundPager.clear();
+    foregroundSource = null;
+    foregroundPrevious = null;
+  }
+
+  void selectedInForeground(Object player, String id) {
+    if (playback.background || foregroundExpires == 0) return;
+    ViewGroup list = foregroundPager.get();
+    if (list == null || SystemClock.elapsedRealtime() > foregroundExpires) {
+      cancelForegroundMove();
+      return;
+    }
+    if (id == null
+        || id.equals(foregroundSource)
+        || (!foregroundForward && !id.equals(foregroundPrevious))) return;
+    View page = pageIn(playback.candidates.get(player), list);
+    int center = list.getHeight() / 2;
+    if (page == null || page.getTop() > center || page.getBottom() <= center) return;
+    recordHandoff(list, foregroundSource, id, foregroundForward);
+    cancelForegroundMove();
+  }
+
   private final Deque<String> previousReels = new ArrayDeque<>();
   private WeakReference<ViewGroup> historyPager = new WeakReference<>(null);
   private String historyCurrent;
@@ -54,10 +90,11 @@ final class ReelNext {
   }
 
   private String previousIdIn(ViewGroup list) {
-    if (!list.isAttachedToWindow() || !list.canScrollVertically(-1)) return null;
+    if (!list.isAttachedToWindow()) return null;
     if (historyPager.get() == list
         && Objects.equals(historyCurrent, playback.id)
         && !previousReels.isEmpty()) return previousReels.peekLast();
+    if (!list.canScrollVertically(-1)) return null;
     View page = pageIn(playback.candidates.get(playback.player), list);
     if (page == null) return null;
     int closest = Integer.MIN_VALUE;
@@ -77,27 +114,18 @@ final class ReelNext {
     return found;
   }
 
-  private void recordHandoff(ViewGroup list, String newId) {
-    if (historyPager.get() != list || !Objects.equals(historyCurrent, previousId)) {
+  private void recordHandoff(ViewGroup list, String sourceId, String newId, boolean forward) {
+    if (historyPager.get() != list || !Objects.equals(historyCurrent, sourceId)) {
       previousReels.clear();
       historyPager = new WeakReference<>(list);
     }
-    if (direction > 0) {
+    if (forward) {
       if (previousReels.size() >= 64) previousReels.removeFirst();
-      previousReels.addLast(previousId);
+      previousReels.addLast(sourceId);
     } else if (newId.equals(previousReels.peekLast())) {
       previousReels.removeLast();
     }
     historyCurrent = newId;
-  }
-
-  boolean available() {
-    ViewGroup current = pager();
-    return current != null
-        && current.isAttachedToWindow()
-        && (current.canScrollVertically(1)
-            || current.canScrollVertically(-1)
-            || (playback.background && resumeSurface != null));
   }
 
   private final Deque<WeakReference<Object>> pausedSurfaces = new ArrayDeque<>();
@@ -291,7 +319,7 @@ final class ReelNext {
       retiredId = previousId;
       retired = new WeakReference<>(previousPlayer);
     }
-    if (!returning) recordHandoff(pager, id);
+    if (!returning) recordHandoff(pager, previousId, id, direction > 0);
     playback.select(target, id);
     if (!playing) playback.userPaused = true;
     playback.mod.trace(
@@ -336,8 +364,9 @@ final class ReelNext {
       playback.mod.trace("Reels pager unavailable");
       return;
     }
+    cancelForegroundMove();
     String previous = forward ? null : previousIdIn(pager);
-    if (!forward && previous == null) {
+    if (!forward && (previous == null || !pager.canScrollVertically(-1))) {
       playback.mod.trace("No preceding Reel confirmed");
       android.widget.Toast.makeText(
               playback.context, "Không còn video trước", android.widget.Toast.LENGTH_SHORT)
@@ -368,6 +397,11 @@ final class ReelNext {
         cancel();
         return;
       }
+      foregroundPager = new WeakReference<>(pager);
+      foregroundSource = playback.id;
+      foregroundPrevious = previous;
+      foregroundForward = forward;
+      foregroundExpires = SystemClock.elapsedRealtime() + 1800;
       boolean handled =
           pager.performAccessibilityAction(
               forward

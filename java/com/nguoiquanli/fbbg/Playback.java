@@ -175,7 +175,8 @@ final class Playback {
               target == departingPlayer && SystemClock.elapsedRealtime() < leavingUntil;
           if (target == player && !background && gesture.isCurrent(target)) {
             if (!Boolean.TRUE.equals(reading.get())) gesture.recordPause(cause, target);
-            if (gesture.keepPlaying(cause)) return null;
+            if (!Boolean.TRUE.equals(reading.get()) && gesture.keepPlaying(cause, call.arg(0)))
+              return null;
           }
           Object result = call.proceed();
           if (Boolean.TRUE.equals(reading.get())) return result;
@@ -199,13 +200,17 @@ final class Playback {
     mod.hookSafe(
         r.method("release"),
         call -> {
-          Object target = call.receiver(), result = call.proceed();
+          Object target = call.receiver();
+          String releaseReason = String.valueOf(call.arg(0));
+          Object result = call.proceed();
           main.post(
               () -> {
                 candidates.remove(target);
                 if (target == player) {
                   mod.trace(
-                      "Active player released, background="
+                      "Active player released ("
+                          + call.arg(0)
+                          + "), background="
                           + background
                           + ", skip pending="
                           + next.pending());
@@ -241,7 +246,10 @@ final class Playback {
         call -> {
           int action = ((MotionEvent) call.arg(0)).getActionMasked();
           gesture.onTouch((MotionEvent) call.arg(0));
-          if (action == MotionEvent.ACTION_DOWN) touchInProgress = true;
+          if (action == MotionEvent.ACTION_DOWN) {
+            next.cancelForegroundMove();
+            touchInProgress = true;
+          }
           if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             touchInProgress = false;
             touchSettlesAt = SystemClock.elapsedRealtime() + 180;
@@ -450,6 +458,7 @@ final class Playback {
       };
 
   void select(Object target, String media) {
+    next.selectedInForeground(target, media);
     if (player == target && Objects.equals(id, media)) return;
     mod.trace(
         target == null ? "Cleared active player" : "Selected player, background=" + background);
