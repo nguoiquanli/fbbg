@@ -89,6 +89,48 @@ jobs:
           else
             gh release create "$tag" "$release_apk" "$debug_apk" --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --latest
           fi
+      - name: Check LSPosed publishing access
+        env:
+          LSPOSED_RELEASE_TOKEN: ${{ secrets.LSPOSED_RELEASE_TOKEN }}
+        run: |
+          : "${LSPOSED_RELEASE_TOKEN:?Set LSPOSED_RELEASE_TOKEN with write access to Xposed-Modules-Repo/cv.nguoiquanli.fbbg}"
+      - name: Check out LSPosed repository
+        uses: actions/checkout@v4
+        with:
+          repository: Xposed-Modules-Repo/cv.nguoiquanli.fbbg
+          ref: main
+          token: ${{ secrets.LSPOSED_RELEASE_TOKEN }}
+          path: lsposed-target
+          persist-credentials: true
+      - name: Mirror source without workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping source mirror."
+            exit 0
+          fi
+          source_tree="$RUNNER_TEMP/fbbg-source"
+          mkdir -p "$source_tree"
+          git archive "$GITHUB_SHA" | tar -x -C "$source_tree"
+          target="$GITHUB_WORKSPACE/lsposed-target"
+          # Preserve the listing's own workflows, Git metadata and SUMMARY.
+          rsync -a --delete --exclude='/.git/' --exclude='/.github/' --exclude='/SUMMARY' "$source_tree/" "$target/"
+          git -C "$target" add -A
+          if git -C "$target" diff --cached --name-only | grep -q '^.github/workflows/'; then
+            echo "Refusing to change LSPosed workflows."
+            exit 1
+          fi
+          if git -C "$target" diff --cached --quiet; then
+            echo "LSPosed source is already current."
+            exit 0
+          fi
+          git -C "$target" config user.name 'github-actions[bot]'
+          git -C "$target" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$target" commit -m "Mirror source from $GITHUB_REPOSITORY@$GITHUB_SHA"
+          git -C "$target" push origin HEAD:main
       - name: Publish official APK to LSPosed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,6 +160,7 @@ jobs:
           export GH_TOKEN="$LSPOSED_RELEASE_TOKEN"
           # Check access before publishing so a missing grant fails visibly.
           gh api "repos/$target" >/dev/null
+          target_head=$(gh api "repos/$target/git/ref/heads/main" --jq '.object.sha')
           {
             printf 'Official signed APK from [source release](https://github.com/%s/releases/tag/%s).\n\n' "$GITHUB_REPOSITORY" "$tag"
             printf 'Commit: %s\n\nSHA-256: `%s`\n' "$GITHUB_SHA" "${digest#sha256:}"
@@ -127,10 +170,11 @@ jobs:
             published=$(jq -r --arg apk "${apk##*/}" '.assets[] | select(.name == $apk) | .digest' <<< "$existing")
             if [[ "$published" == "$digest" ]]; then
               echo "LSPosed release already has the matching official APK."
-              exit 0
+            else
+              gh release upload "$tag" "$apk" --repo "$target" --clobber
             fi
-            gh release upload "$tag" "$apk" --repo "$target" --clobber
+            gh api --method PATCH "repos/$target/git/refs/tags/$tag" -f sha="$target_head" -F force=true
             gh release edit "$tag" --repo "$target" --title "$title" --notes-file "$RUNNER_TEMP/lsposed-notes.md"
           else
-            gh release create "$tag" "$apk" --repo "$target" --target main --title "$title" --notes-file "$RUNNER_TEMP/lsposed-notes.md"
+            gh release create "$tag" "$apk" --repo "$target" --target "$target_head" --title "$title" --notes-file "$RUNNER_TEMP/lsposed-notes.md"
           fi
