@@ -35,6 +35,7 @@ final class Playback {
   final ThreadLocal<Boolean> dispatchingLifecyclePause = new ThreadLocal<>();
   volatile long backgroundSince;
   private volatile boolean touchInProgress;
+  private final ReelGesture gesture = new ReelGesture(this);
   private volatile long touchSettlesAt;
   Method speedSetter;
 
@@ -166,6 +167,9 @@ final class Playback {
               && Objects.equals(id, identity(target))) return null;
           boolean departed =
               target == departingPlayer && SystemClock.elapsedRealtime() < leavingUntil;
+          if (target == player && !background && gesture.isCurrent(target)) {
+            gesture.recordPause(cause, target);
+          }
           Object result = call.proceed();
           main.post(
               () -> {
@@ -228,6 +232,7 @@ final class Playback {
         Activity.class.getMethod("dispatchTouchEvent", MotionEvent.class),
         call -> {
           int action = ((MotionEvent) call.arg(0)).getActionMasked();
+          gesture.onTouch((MotionEvent) call.arg(0));
           if (action == MotionEvent.ACTION_DOWN) touchInProgress = true;
           if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             touchInProgress = false;
@@ -253,6 +258,7 @@ final class Playback {
           public void onActivityPaused(Activity a) {
             touchInProgress = false;
             touchSettlesAt = 0;
+            gesture.clear();
           }
 
           public void onActivityStopped(Activity a) {
@@ -374,7 +380,7 @@ final class Playback {
       try {
         next.checkHandoff();
       } catch (RuntimeException e) {
-        next.cancel();
+        next.finishTimeout();
         mod.trace("Reels layout failed: " + e.getClass().getSimpleName());
       }
       if (next.pending()) queueScan();
@@ -519,6 +525,7 @@ final class Playback {
   void control(boolean start) {
     if (!syncIdentity()) return;
     next.cancel();
+    gesture.clear();
     userPaused = !start;
     mod.trace(start ? "Media control play" : "Media control pause");
     invoke(start ? play : pause, player, reason);

@@ -165,7 +165,7 @@ public final class FacebookModule extends XposedModule {
 
   void resolve(ApplicationInfo info) {
     runLog = new RunLog(app);
-    trace("Module 2.3 attached to " + info.processName);
+    trace("Module 2.4 attached to " + info.processName);
     new Thread(
             () -> {
               try {

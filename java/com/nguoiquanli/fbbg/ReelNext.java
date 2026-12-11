@@ -17,7 +17,7 @@ final class ReelNext {
     this.playback = playback;
   }
 
-  private ViewGroup pager() {
+  ViewGroup pager() {
     Playback.Candidate c = playback.candidates.get(playback.player);
     if (c == null
         || c.view == null
@@ -57,6 +57,8 @@ final class ReelNext {
   private volatile ViewGroup pendingPager;
   private int direction;
   private boolean scrolled;
+  private boolean returning;
+  private long returnStartedAt;
   private long pageLayoutAt;
   private Object requestedPlayer;
   private String requestedId;
@@ -142,18 +144,27 @@ final class ReelNext {
   void checkHandoff() {
     if (!pending() || !playback.background) return;
     long elapsed = SystemClock.elapsedRealtime() - startedAt;
-    if (elapsed >= 8000 || !pendingPager.isAttachedToWindow()) {
-      playback.mod.trace("Reels handoff expired after " + elapsed + " ms, scrolled=" + scrolled);
-      if (scrolled
-          && playback.syncIdentity()
-          && playback.candidates.containsKey(previousPlayer)
-          && pendingPager.isAttachedToWindow()
-          && pendingPager.canScrollVertically(-direction)) {
+    if (!pendingPager.isAttachedToWindow()
+        || (returning && SystemClock.elapsedRealtime() - returnStartedAt >= 2200)) {
+      finishTimeout();
+      return;
+    }
+    if (!returning && elapsed >= (scrolled ? 5000 : 8000)) {
+      playback.mod.trace(
+          "Reels handoff timed out, scrolled="
+              + scrolled
+              + ", bound target="
+              + (requestedPlayer != null));
+      if (scrolled && pendingPager.canScrollVertically(-direction)) {
+        returning = true;
+        returnStartedAt = SystemClock.elapsedRealtime();
+        requestedPlayer = null;
+        requestedId = null;
         pendingPager.scrollBy(0, -direction * pendingPager.getHeight());
+        playback.mod.trace("Reels returning to previous page");
+      } else {
+        finishTimeout();
       }
-      if (!playback.candidates.containsKey(previousPlayer) || !playback.syncIdentity())
-        playback.select(null, null);
-      cancel();
       return;
     }
     ViewGroup pager = pendingPager;
@@ -170,13 +181,12 @@ final class ReelNext {
     }
     for (Map.Entry<Object, Playback.Candidate> entry :
         new ArrayList<>(playback.candidates.entrySet())) {
-      View page = entry.getValue().view == null ? null : entry.getValue().view.get();
-      while (page != null && page.getParent() != pendingPager) page = parent(page);
+      View page = pageIn(entry.getValue(), pager);
       int center = pendingPager.getHeight() / 2;
       if (page == null || page.getTop() > center || page.getBottom() <= center) continue;
       Object target = entry.getKey();
       String id = playback.identity(target);
-      if (id == null || id.equals(previousId)) continue;
+      if (id == null || id.equals(previousId) != returning) continue;
       boolean playing = Boolean.TRUE.equals(playback.invoke(playback.playing, target));
       if (!playing && continuePlaying) {
         if (elapsed >= 650 && (target != requestedPlayer || !id.equals(requestedId))) {
@@ -189,11 +199,27 @@ final class ReelNext {
       }
       playback.select(target, id);
       if (!playing) playback.userPaused = true;
-      playback.mod.trace("Reels handoff completed in " + elapsed + " ms");
+      playback.mod.trace(
+          returning ? "Previous Reel restored" : "Reels handoff completed in " + elapsed + " ms");
       cancel();
       playback.publish();
       return;
     }
+  }
+
+  void finishTimeout() {
+    boolean oldStillBound =
+        playback.candidates.containsKey(previousPlayer) && playback.syncIdentity();
+    cancel();
+    if (oldStillBound) playback.publish();
+    else playback.select(null, null);
+    playback.queueScan();
+  }
+
+  static View pageIn(Playback.Candidate candidate, ViewGroup pager) {
+    View page = candidate == null || candidate.view == null ? null : candidate.view.get();
+    while (page != null && page.getParent() != pager) page = parent(page);
+    return page;
   }
 
   private void layoutPager(ViewGroup pager) {
@@ -224,6 +250,7 @@ final class ReelNext {
         startedAt = SystemClock.elapsedRealtime();
         direction = forward ? 1 : -1;
         scrolled = false;
+        returning = false;
         pageLayoutAt = -240;
         resumePager(pager);
         if (playback.bridge != null) playback.bridge.handoff();
