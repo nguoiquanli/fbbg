@@ -6,7 +6,7 @@ Module LSPosed API 102 cho Android 11 trở lên. Package module là `com.nguoiq
 
 Module quan sát trình phát video của Facebook, chọn video đang phát và công bố trạng thái, vị trí, tên, tác giả và ảnh bìa qua Android MediaSession. Khi có nhiều video đang chạy, module ưu tiên phần video chiếm diện tích hiển thị lớn hơn, sau đó xét lần phát gần nhất. Khi Facebook đổi Activity, vuốt hoặc giải phóng player, module chỉ cập nhật lựa chọn. Các nút video trước và kế tiếp yêu cầu chính danh sách Reels cuộn sang trang tương ứng khi danh sách hỗ trợ thao tác này.
 
-Ảnh bìa dùng URL từ GraphQL của video hiện tại. Khi không có ảnh, MediaSession hiển thị ảnh mặc định của module. Hai nút tua dùng biểu tượng `SKIP_BACKWARD_10`, `SKIP_FORWARD_10` và tua 10 giây. Khi trình phát nền riêng của Facebook tiếp quản dịch vụ, module nhường MediaSession cho Facebook.
+Ảnh bìa dùng URL từ GraphQL của video hiện tại. Khi không có ảnh, MediaSession hiển thị ảnh mặc định của module. Hai nút tua ±10 giây ưu tiên biểu tượng Facebook khi tìm được đúng cặp. Nếu tài nguyên không có, module dùng cặp biểu tượng Android cũ. Khi trình phát nền riêng của Facebook tiếp quản dịch vụ, module nhường MediaSession cho Facebook.
 
 Khi ra nền, module tạm áp dụng Data Saver và chọn track có độ phân giải thấp nhất. Khi trở lại, bộ chọn yêu cầu track cao nhất, cho bộ điều chỉnh bitrate đánh giá rồi khôi phục Auto hoặc mức thủ công. Với video đang tạm dừng, thời hạn 1,5 giây bảo đảm track cao nhất được trả về lựa chọn trước đó. Data Saver được khôi phục trên bộ nhớ đệm của trình phát. Cài đặt lưu trên đĩa vẫn do Facebook quản lý.
 
@@ -21,9 +21,14 @@ Workflow **Build and release FBBg** chạy khi push lên `main` hoặc chọn **
 | `KEYSTORE_PASSWORD` | Mật khẩu mở JKS |
 | `KEYSTORE_ENTRY_PASSWORD` | Mật khẩu private key |
 
-APK giữ nguyên `versionCode=2147483647`. Android yêu cầu đúng package và chứng chỉ cũ để cài đè. Workflow kiểm tra chữ ký, ZIP alignment, manifest và entry LSPosed trước khi tải APK lên Release có tag `com.nguoiquanli.fbbg`. Tên Release gồm tên ứng dụng và phiên bản. APK đầu ra mang tên Facebook Background Playback.apk. Khi có bản mới, workflow cập nhật tag, SHA-256 và APK trong cùng Release. Không dùng Actions artifacts để lưu APK.
+Hai APK cùng package, cùng khóa ký, `versionCode=2147483647` và `versionName=5.0.0`. Chọn một APK để cài. Release có tag `2147483647-5.0.0` theo dạng `versionCode-versionName` của kho module Xposed.
 
-Build cục bộ với JDK 21, Android SDK Platform 35, Build Tools 35.0.0, curl, zip và unzip. Đặt `ANDROID_HOME`, `KEYSTORE_PATH` (đường dẫn tuyệt đối tới JKS), `KEYSTORE_ALIAS`, `KEYSTORE_PASSWORD`, `KEYSTORE_ENTRY_PASSWORD` rồi chạy `bash build.sh`. APK nằm ở `build/Facebook Background Playback.apk`.
+| APK | Nội dung |
+| --- | --- |
+| `FacebookBackgroundPlayback.apk` | Bản chính thức. Workflow thu gọn mã bằng R8 và kiểm tra mã ghi log đã được loại bỏ. |
+| `FacebookBackgroundPlayback-debug.apk` | Bản debug có nhật ký tập tin và thông tin chẩn đoán. |
+
+Build cục bộ với JDK 21, Android SDK Platform 35, Build Tools 35.0.0, curl, Python 3, zip và unzip. Đặt `ANDROID_HOME`, `KEYSTORE_PATH` (đường dẫn tuyệt đối tới JKS), `KEYSTORE_ALIAS`, `KEYSTORE_PASSWORD` và `KEYSTORE_ENTRY_PASSWORD`. Chạy `bash build.sh release` hoặc `bash build.sh debug`. APK nằm trong `build/`.
 
 ## Kiểm tra
 
@@ -49,4 +54,8 @@ Các bước sau cần thiết bị Android có LSPosed để xác nhận hành 
 
 ### Nhật ký mỗi lần chạy
 
-Module tự tạo một tệp `fbbg-<ngày-giờ>-<PID>.txt` trong `/sdcard/Download/fbbg` khi gắn vào tiến trình chính của Facebook. Tệp ghi thời điểm gắn hook, chuyển nền, đổi player, nhận nút trước/sau, điều kiện chuyển trang, thay đổi MediaSession và lỗi của module. Nếu Android buộc dừng tiến trình, những dòng đã ghi vẫn nằm trong tệp. Tiến trình mới tạo tệp mới và ghi lý do lần thoát trước nếu Android cung cấp.
+Bản debug tự tạo một tệp `fbbg-<ngày-giờ>-<PID>.txt` trong `/sdcard/Download/fbbg` khi gắn vào tiến trình chính của Facebook. Tệp ghi thời điểm gắn hook, chuyển nền, đổi player, nhận nút trước/sau, điều kiện chuyển trang, thay đổi MediaSession và lỗi của module. Nếu Android buộc dừng tiến trình, những dòng đã ghi vẫn nằm trong tệp. Tiến trình mới tạo tệp mới và ghi lý do lần thoát trước nếu Android cung cấp.
+
+## Giấy phép
+
+Mã nguồn module sử dụng GNU GPL phiên bản 3. Xem [LICENSE](LICENSE).

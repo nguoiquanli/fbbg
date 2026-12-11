@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package com.nguoiquanli.fbbg;
 
 import java.lang.reflect.*;

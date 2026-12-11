@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package com.nguoiquanli.fbbg;
 
 import android.app.*;
@@ -91,16 +92,17 @@ public final class FacebookModule extends XposedModule {
   private volatile RunLog runLog;
 
   void trace(String message) {
+    if (!BuildConfig.DIAGNOSTICS) return;
     android.util.Log.i(TAG, message);
     RunLog current = runLog;
     if (current != null) current.write(message);
   }
 
   void failureOnce(String key, String message) {
-    if (reported.add(key))
+    if (BuildConfig.DIAGNOSTICS && reported.add(key))
       main.post(
           () -> {
-            trace("Error: " + key + " (" + message.split(":", 2)[0] + ")");
+            trace("Error: " + key + " (" + message + ")");
             failures.add(message);
             main.removeCallbacks(showFailures);
             main.postDelayed(showFailures, 100);
@@ -164,12 +166,14 @@ public final class FacebookModule extends XposedModule {
   }
 
   void resolve(ApplicationInfo info) {
-    runLog = new RunLog(app);
-    trace("Module 2.8 attached to " + info.processName);
+    if (BuildConfig.DIAGNOSTICS) {
+      runLog = new RunLog(app);
+      trace("Module " + BuildConfig.VERSION_NAME + " attached to " + info.processName);
+    }
     new Thread(
             () -> {
               try {
-                try {
+                if (BuildConfig.DIAGNOSTICS) try {
                   android.app.ActivityManager manager =
                       app.getSystemService(android.app.ActivityManager.class);
                   for (android.app.ApplicationExitInfo exit :

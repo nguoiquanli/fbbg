@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+case "${1:-release}" in
+    release) diagnostics=false; apk=FacebookBackgroundPlayback.apk ;;
+    debug) diagnostics=true; apk=FacebookBackgroundPlayback-debug.apk ;;
+    *) echo 'Usage: bash build.sh [release|debug]' >&2; exit 2 ;;
+esac
 : "${KEYSTORE_PATH:?Set KEYSTORE_PATH to the signing JKS}"
 : "${KEYSTORE_ALIAS:?}" "${KEYSTORE_PASSWORD:?}" "${KEYSTORE_ENTRY_PASSWORD:?}"
 
@@ -16,12 +21,32 @@ if ! curl -fsSL --retry 2 --max-time 45 -o "$api" "https://repo.maven.apache.org
 fi
 printf '%s  %s\n' 423484a6e1807e7a423c4b88fcd8176d104318259d91791877fed88fe91479d0 "$api" | sha256sum -c -
 unzip -p "$api" classes.jar > "$work/api.jar"
+version=$(python3 -c 'from xml.etree import ElementTree as ET; print(ET.parse("AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
+cat > "$work/BuildConfig.java" <<EOF
+package com.nguoiquanli.fbbg;
+
+final class BuildConfig {
+    static final boolean DIAGNOSTICS = $diagnostics;
+    static final String VERSION_NAME = "$version";
+}
+EOF
 mapfile -t sources < <(find java -name '*.java' | sort)
 java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -encoding UTF-8 \
-    -classpath "$platform:$work/api.jar" -d "$work/classes" "${sources[@]}"
+    -classpath "$platform:$work/api.jar" -d "$work/classes" "${sources[@]}" "$work/BuildConfig.java"
 (cd "$work/classes" && zip -q -r "$work/classes.jar" .)
-java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 30 \
-    --lib "$platform" --classpath "$work/api.jar" --output "$work/dex" "$work/classes.jar"
+if [[ "$diagnostics" == true ]]; then
+    java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --debug --min-api 30 \
+        --lib "$platform" --classpath "$work/api.jar" --output "$work/dex" "$work/classes.jar"
+else
+    java -cp "$tools/lib/d8.jar" com.android.tools.r8.R8 --release --min-api 30 --no-minification \
+        --lib "$platform" --lib "$work/api.jar" --pg-conf release.pro \
+        --output "$work/dex" "$work/classes.jar"
+fi
+if grep -aFq 'Lcom/nguoiquanli/fbbg/RunLog;' "$work/dex/classes.dex"; then
+    test "$diagnostics" == true
+else
+    test "$diagnostics" == false
+fi
 "$tools/aapt2" link -o "$work/unsigned.apk" --manifest AndroidManifest.xml -I "$platform" -A assets
 (cd "$work/dex" && zip -q "$work/unsigned.apk" classes*.dex)
 zip -q -r "$work/unsigned.apk" META-INF/xposed
@@ -34,9 +59,9 @@ zip -q -r "$work/unsigned.apk" META-INF/xposed
 unzip -tq "$work/signed.apk"
 "$tools/aapt2" dump badging "$work/signed.apk" > "$work/badging"
 grep -F "package: name='com.nguoiquanli.fbbg' versionCode='2147483647'" "$work/badging"
-for entry in classes.dex assets/facebook589.properties META-INF/xposed/{java_init.list,scope.list,module.prop}; do
+for entry in classes.dex assets/facebook589.properties assets/default-cover.png META-INF/xposed/{java_init.list,scope.list,module.prop}; do
     unzip -p "$work/signed.apk" "$entry" > "$work/check"
     test -s "$work/check"
 done
-mv "$work/signed.apk" "build/Facebook Background Playback.apk"
-sha256sum "build/Facebook Background Playback.apk"
+mv "$work/signed.apk" "build/$apk"
+sha256sum "build/$apk"

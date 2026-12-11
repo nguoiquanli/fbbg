@@ -47,11 +47,12 @@ jobs:
           export KEYSTORE_PATH="$RUNNER_TEMP/fbbg.jks"
           trap 'rm -f "$KEYSTORE_PATH"' EXIT
           printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
-          bash build.sh
-      - name: Publish APK to the package release
+          bash build.sh release
+          bash build.sh debug
+          ls -lh build/*.apk
+      - name: Publish both APK variants
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: com.nguoiquanli.fbbg
         run: |
           set -euo pipefail
           # A manual rerun of an old commit must not roll the release back.
@@ -60,27 +61,31 @@ jobs:
             echo "A newer commit is on main. Skipping publication."
             exit 0
           fi
-          label=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("AndroidManifest.xml").find("application").attrib["{http://schemas.android.com/apk/res/android}label"])')
-          version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("AndroidManifest.xml").getroot().attrib["{http://schemas.android.com/apk/res/android}versionName"])')
-          apk="$label.apk"
+          readarray -t manifest < <(python3 - <<'PY'
+          from xml.etree import ElementTree
+          ns = "{http://schemas.android.com/apk/res/android}"
+          root = ElementTree.parse("AndroidManifest.xml").getroot()
+          print(root.find("application").attrib[ns + "label"])
+          print(root.attrib[ns + "versionCode"])
+          print(root.attrib[ns + "versionName"])
+          PY
+          )
+          label="${manifest[0]}"
+          version="${manifest[2]}"
+          tag="${manifest[1]}-$version"
           title="$label $version"
-          asset="$apk"
-          # GitHub normalizes spaces in asset URLs. Preserve the exact display name.
-          remote="${apk// /.}"
-          cp "build/$apk" "$RUNNER_TEMP/$remote"
-          upload="$RUNNER_TEMP/$remote#$asset"
-          digest=$(sha256sum "build/$apk" | cut -d' ' -f1)
-          printf 'Commit %s\n\nSHA-256 (%s)\n\n%s\n' "$GITHUB_SHA" "$apk" "$digest" > "$RUNNER_TEMP/notes.md"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$upload" --clobber
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true
-            gh release edit "$TAG" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          release_apk=build/FacebookBackgroundPlayback.apk
+          debug_apk=build/FacebookBackgroundPlayback-debug.apk
+          {
+            printf 'Commit %s\n\n' "$GITHUB_SHA"
+            printf '%s\n\n' '- FacebookBackgroundPlayback.apk: Official build without module diagnostics.' '- FacebookBackgroundPlayback-debug.apk: Debug build with logs in Download/fbbg.'
+            printf 'SHA-256\n\n'
+            sha256sum "$release_apk" "$debug_apk"
+          } > "$RUNNER_TEMP/notes.md"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$release_apk" "$debug_apk" --clobber
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true
+            gh release edit "$tag" --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --latest
           else
-            gh release create "$TAG" "$upload" --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create "$tag" "$release_apk" "$debug_apk" --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --latest
           fi
-          gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/asset-names"
-          while IFS= read -r older; do
-            if [[ "$older" =~ ^com\.nguoiquanli\.fbbg-[0-9a-f]{7}-[0-9]+-[0-9]+\.apk$ && "$older" != "$apk" ]]; then
-              gh release delete-asset "$TAG" "$older" --yes
-            fi
-          done < "$RUNNER_TEMP/asset-names"

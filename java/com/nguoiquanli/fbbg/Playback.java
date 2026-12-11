@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 package com.nguoiquanli.fbbg;
 
 import android.app.Activity;
@@ -52,6 +53,42 @@ final class Playback {
   }
 
   long missingSince;
+  private String releasedMedia;
+  private long rebindUntil;
+  private Object rebindAttempt;
+
+  private void clearRebind() {
+    releasedMedia = null;
+    rebindUntil = 0;
+    rebindAttempt = null;
+  }
+
+  private boolean recoverReleasedPlayer() {
+    if (releasedMedia == null) return false;
+    if (!background || SystemClock.elapsedRealtime() >= rebindUntil) {
+      mod.trace("Background player rebind expired");
+      clearRebind();
+      if (player == null) endHandoff.run();
+      return false;
+    }
+    for (Object candidate : new ArrayList<>(candidates.keySet())) {
+      if (!releasedMedia.equals(identity(candidate))) continue;
+      if (Boolean.TRUE.equals(invoke(playing, candidate))) {
+        String media = releasedMedia;
+        clearRebind();
+        select(candidate, media);
+        mod.trace("Background player rebound to the same video");
+        return false;
+      }
+      View bound = boundView(candidate);
+      if (rebindAttempt == null && bound != null && bound.isAttachedToWindow()) {
+        rebindAttempt = candidate;
+        invoke(play, candidate, reason);
+        mod.trace("Requested play after background player rebind");
+      }
+    }
+    return true;
+  }
   boolean scanQueued;
   Metadata metadata;
   Quality quality;
@@ -206,7 +243,10 @@ final class Playback {
         r.method("release"),
         call -> {
           Object target = call.receiver();
-          String releaseReason = String.valueOf(call.arg(0));
+          String releaseReason = BuildConfig.DIAGNOSTICS ? String.valueOf(call.arg(0)) : null;
+          String releasedId = target == player ? id : null;
+          boolean recover = background && !userPaused && releasedId != null
+              && Boolean.TRUE.equals(invoke(playing, target));
           Object result = call.proceed();
           main.post(
               () -> {
@@ -214,12 +254,19 @@ final class Playback {
                 if (target == player) {
                   mod.trace(
                       "Active player released ("
-                          + call.arg(0)
+                          + releaseReason
                           + "), background="
                           + background
                           + ", skip pending="
                           + next.pending());
-                  if (!next.pending()) select(null, null);
+                  if (!next.pending()) {
+                    select(null, null);
+                    if (recover && background) {
+                      releasedMedia = releasedId;
+                      rebindUntil = SystemClock.elapsedRealtime() + 6500;
+                      mod.trace("Waiting for background player rebind");
+                    }
+                  }
                 }
                 queueScan();
               });
@@ -482,6 +529,7 @@ final class Playback {
       if (next.pending()) queueScan();
       return;
     }
+    if (recoverReleasedPlayer()) return;
     Object best = null;
     String bestId = null;
     long bestArea = -1, newest = -1;
@@ -559,7 +607,7 @@ final class Playback {
 
   final Runnable endHandoff =
       () -> {
-        if (player == null && bridge != null && !next.pending()) bridge.stop();
+        if (player == null && bridge != null && !next.pending() && releasedMedia == null) bridge.stop();
       };
 
   void select(Object target, String media) {
@@ -646,6 +694,10 @@ final class Playback {
   }
 
   void control(boolean start) {
+    if (!start && releasedMedia != null) {
+      clearRebind();
+      endHandoff.run();
+    }
     if (!syncIdentity()) return;
     next.cancel();
     gesture.clear();
