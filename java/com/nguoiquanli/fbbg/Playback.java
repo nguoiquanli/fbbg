@@ -9,6 +9,7 @@ import android.media.AudioManager;
 import android.os.*;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.util.*;
@@ -23,6 +24,8 @@ final class Playback {
   final ReelNext next = new ReelNext(this);
   final Map<Object, Candidate> candidates = Collections.synchronizedMap(new WeakHashMap<>());
   final ThreadLocal<Boolean> reading = new ThreadLocal<>();
+  private Activity resumedActivity;
+  private long hiddenSince;
   final Set<Activity> started = Collections.newSetFromMap(new WeakHashMap<>());
   volatile Object player;
   volatile String id;
@@ -144,6 +147,8 @@ final class Playback {
             return null;
           }
           gesture.beforePlay(target);
+          if (ready && Looper.myLooper() == Looper.getMainLooper() && foregroundSettled())
+            pausePreviousSurface(target);
           Object result = call.proceed();
           main.post(
               () -> {
@@ -267,11 +272,14 @@ final class Playback {
           }
 
           public void onActivityResumed(Activity a) {
+            resumedActivity = a;
             started.add(a);
             foreground();
+            queueScan();
           }
 
           public void onActivityPaused(Activity a) {
+            if (resumedActivity == a) resumedActivity = null;
             touchInProgress = false;
             touchSettlesAt = 0;
             gesture.clear();
@@ -284,6 +292,7 @@ final class Playback {
           }
 
           public void onActivityDestroyed(Activity a) {
+            if (resumedActivity == a) resumedActivity = null;
             started.remove(a);
           }
 
@@ -390,6 +399,77 @@ final class Playback {
     return !background && (touchInProgress || SystemClock.elapsedRealtime() < touchSettlesAt);
   }
 
+  private boolean foregroundSettled() {
+    return !background
+        && resumedActivity != null
+        && !foregroundGesture()
+        && SystemClock.elapsedRealtime() >= leavingUntil;
+  }
+
+  private View boundView(Object player) {
+    Candidate binding = candidates.get(player);
+    return binding == null || binding.view == null ? null : binding.view.get();
+  }
+
+  private boolean otherActivity(View view) {
+    Activity owner = activityOf(view);
+    return resumedActivity != null && owner != null && resumedActivity != owner;
+  }
+
+  private long visibleArea(View view, Rect bounds) {
+    if (view == null
+        || !view.isAttachedToWindow()
+        || !view.isShown()
+        || view.getWindowVisibility() != View.VISIBLE
+        || otherActivity(view)
+        || !view.getGlobalVisibleRect(bounds)) return 0;
+    if (foregroundSettled() && coveredByOpaqueSibling(view, bounds)) return 0;
+    return (long) bounds.width() * bounds.height();
+  }
+
+  private boolean coveredByOpaqueSibling(View view, Rect videoBounds) {
+    Rect cover = new Rect();
+    for (View branch = view; branch.getParent() instanceof ViewGroup; ) {
+      ViewGroup parent = (ViewGroup) branch.getParent();
+      int index = parent.indexOfChild(branch);
+      for (int i = index + 1; i < parent.getChildCount(); i++) {
+        View sibling = parent.getChildAt(i);
+        if (sibling.isShown()
+            && sibling.getAlpha() == 1f
+            && sibling.isOpaque()
+            && sibling.getZ() >= branch.getZ()
+            && sibling.getGlobalVisibleRect(cover)
+            && cover.contains(videoBounds)) return true;
+      }
+      branch = parent;
+    }
+    return false;
+  }
+
+  private void pausePreviousSurface(Object incoming) {
+    Object outgoing = player;
+    if (outgoing == null || outgoing == incoming) return;
+    View oldView = boundView(outgoing), newView = boundView(incoming);
+    if (oldView == null || newView == null || visibleArea(newView, new Rect()) == 0) return;
+    if (!differentViewer(outgoing, incoming, oldView, newView)) return;
+    pauseLeavingPlayer(outgoing, "another viewer started");
+  }
+
+  private boolean differentViewer(Object outgoing, Object incoming, View oldView, View newView) {
+    if (oldView == newView) return false;
+    ViewGroup oldPager = next.pagerFor(outgoing);
+    if (oldPager != null) return oldPager != next.pagerFor(incoming);
+    return oldView.getRootView() != newView.getRootView() || visibleArea(oldView, new Rect()) == 0;
+  }
+
+  private boolean pauseLeavingPlayer(Object old, String why) {
+    if (!Boolean.TRUE.equals(invoke(playing, old))) return true;
+    invoke(pause, old, reason);
+    boolean stopped = !Boolean.TRUE.equals(invoke(playing, old));
+    mod.trace("Foreground player exit " + why + ", stopped=" + stopped);
+    return stopped;
+  }
+
   void scan() {
     if (foregroundGesture()) return;
     if (next.pending()) {
@@ -406,6 +486,21 @@ final class Playback {
     String bestId = null;
     long bestArea = -1, newest = -1;
     Rect bounds = new Rect();
+    boolean checkForeground = foregroundSettled();
+    if (checkForeground && player != null) {
+      View currentView = boundView(player);
+      long now = SystemClock.elapsedRealtime();
+      if (currentView != null && visibleArea(currentView, bounds) == 0) {
+        if (hiddenSince == 0) hiddenSince = now;
+        if ((otherActivity(currentView) || now - hiddenSince >= 450)
+            && pauseLeavingPlayer(player, "viewer left the foreground")) select(null, null);
+      } else {
+        hiddenSince = 0;
+      }
+    }
+    Candidate active = candidates.get(player);
+    View activeView = boundView(player);
+    boolean bestNewSurface = false;
     for (Map.Entry<Object, Candidate> entry : new ArrayList<>(candidates.entrySet())) {
       Object target = entry.getKey();
       Candidate c = entry.getValue();
@@ -415,23 +510,33 @@ final class Playback {
       if (!Boolean.TRUE.equals(invoke(playing, target))) continue;
       String media = identity(target);
       if (media == null || media.isEmpty()) continue;
-      View view = c.view == null ? null : c.view.get();
-      long area = 0;
-      if (!background && view != null && view.isShown() && view.getGlobalVisibleRect(bounds))
-        area = (long) bounds.width() * bounds.height();
+      long area = background ? 0 : visibleArea(bound, bounds);
+      if (checkForeground && bound != null && area == 0) continue;
       // Keep the active session on a partially dragged page until another page is clearly dominant.
       if (target == player && area > 0) area += area / 5;
+      boolean newSurface =
+          checkForeground
+              && area > 0
+              && target != player
+              && active != null
+              && activeView != null
+              && c.lastPlay > active.lastPlay
+              && differentViewer(player, target, activeView, bound);
       if (best == null
-          || area > bestArea
-          || (area == bestArea
-              && (c.lastPlay > newest || (c.lastPlay == newest && player == target)))) {
+          || (newSurface && !bestNewSurface)
+          || (newSurface == bestNewSurface
+              && (area > bestArea
+                  || (area == bestArea
+                      && (c.lastPlay > newest || (c.lastPlay == newest && player == target)))))) {
         best = target;
         bestId = media;
         bestArea = area;
         newest = c.lastPlay;
+        bestNewSurface = newSurface;
       }
     }
     if (best != null) {
+      if (checkForeground) pausePreviousSurface(best);
       select(best, bestId);
       missingSince = 0;
     } else if (player != null) {
@@ -466,6 +571,7 @@ final class Playback {
     player = target;
     userPaused = false;
     missingSince = 0;
+    hiddenSince = 0;
     if (background) transition();
     main.removeCallbacks(endHandoff);
     if (player == null && bridge != null) {
