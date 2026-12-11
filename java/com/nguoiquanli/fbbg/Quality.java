@@ -286,7 +286,8 @@ final class Quality {
   }
 
   void refresh() {
-    readPreference(false);
+    if (playback.foregroundGesture()) return;
+    if (playback.background) readPreference(false);
     long now = SystemClock.elapsedRealtime();
     if (now - lastRefresh < 1000) return;
     lastRefresh = now;
@@ -357,10 +358,11 @@ final class Quality {
   }
 
   void apply(Object e, Slot s) {
+    if (playback.next.pending() || playback.foregroundGesture()) return;
     synchronized (s) {
       try {
         boolean matching = playback.player != null && s.id.equals(playback.id);
-        boolean lowWanted = matching && playback.background && !playback.userPaused;
+        boolean lowWanted = matching && playback.applyBackgroundQuality() && !playback.userPaused;
         if (s.changed && !Objects.equals(s.applied, selected.get(e))) {
           s.changed = false;
           s.boosting = false; // Facebook or the user changed the track.

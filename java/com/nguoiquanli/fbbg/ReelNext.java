@@ -54,12 +54,16 @@ final class ReelNext {
 
   private final Deque<WeakReference<Object>> pausedSurfaces = new ArrayDeque<>();
   private Constructor<?> resumeSurface;
-  private ViewGroup pendingPager;
+  private volatile ViewGroup pendingPager;
+  private int direction;
+  private boolean scrolled;
+  private long pageLayoutAt;
+  private Object requestedPlayer;
+  private String requestedId;
   private String previousId;
   private Object previousPlayer;
   private boolean continuePlaying;
   private long startedAt;
-  private boolean attemptedPlay;
 
   void installSurface(Reflect r) throws Exception {
     Field holder = r.field("reelsSurfaceHeld");
@@ -100,9 +104,6 @@ final class ReelNext {
       Object surface = ref.get();
       if (surface == null || !trees.contains(componentTree(surface))) continue;
       ((Runnable) resumeSurface.newInstance(surface)).run();
-      synchronized (pausedSurfaces) {
-        pausedSurfaces.remove(ref);
-      }
       playback.mod.trace("Resumed the Reels rendering surface");
     }
   }
@@ -132,18 +133,39 @@ final class ReelNext {
 
   void cancel() {
     pendingPager = null;
+    requestedPlayer = null;
+    requestedId = null;
     previousPlayer = null;
     previousId = null;
   }
 
   void checkHandoff() {
-    if (!pending()) return;
+    if (!pending() || !playback.background) return;
     long elapsed = SystemClock.elapsedRealtime() - startedAt;
     if (elapsed >= 8000 || !pendingPager.isAttachedToWindow()) {
-      playback.mod.trace("Reels handoff expired after " + elapsed + " ms");
+      playback.mod.trace("Reels handoff expired after " + elapsed + " ms, scrolled=" + scrolled);
+      if (scrolled
+          && playback.syncIdentity()
+          && playback.candidates.containsKey(previousPlayer)
+          && pendingPager.isAttachedToWindow()
+          && pendingPager.canScrollVertically(-direction)) {
+        pendingPager.scrollBy(0, -direction * pendingPager.getHeight());
+      }
       if (!playback.candidates.containsKey(previousPlayer) || !playback.syncIdentity())
         playback.select(null, null);
       cancel();
+      return;
+    }
+    ViewGroup pager = pendingPager;
+    if (elapsed >= 200 && pager.isLayoutRequested() && elapsed - pageLayoutAt >= 240) {
+      pageLayoutAt = elapsed;
+      layoutPager(pager);
+      playback.mod.trace("Applied pending layout to background Reels pager");
+    }
+    if (!scrolled) {
+      if (!pager.canScrollVertically(direction)) return;
+      scrolled = true;
+      pager.scrollBy(0, direction * pager.getHeight());
       return;
     }
     for (Map.Entry<Object, Playback.Candidate> entry :
@@ -157,8 +179,9 @@ final class ReelNext {
       if (id == null || id.equals(previousId)) continue;
       boolean playing = Boolean.TRUE.equals(playback.invoke(playback.playing, target));
       if (!playing && continuePlaying) {
-        if (!attemptedPlay && elapsed >= 650) {
-          attemptedPlay = true;
+        if (elapsed >= 650 && (target != requestedPlayer || !id.equals(requestedId))) {
+          requestedPlayer = target;
+          requestedId = id;
           playback.invoke(playback.play, target, playback.reason);
           playback.mod.trace("Requested playback on the newly centered Reels page");
         }
@@ -171,6 +194,16 @@ final class ReelNext {
       playback.publish();
       return;
     }
+  }
+
+  private void layoutPager(ViewGroup pager) {
+    if (!playback.background || !pager.isAttachedToWindow()) return;
+    int width = pager.getWidth(), height = pager.getHeight();
+    if (width <= 0 || height <= 0) return;
+    pager.measure(
+        View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+    pager.layout(pager.getLeft(), pager.getTop(), pager.getRight(), pager.getBottom());
   }
 
   void move(boolean forward) {
@@ -189,8 +222,13 @@ final class ReelNext {
         previousId = playback.id;
         continuePlaying = !playback.userPaused;
         startedAt = SystemClock.elapsedRealtime();
-        attemptedPlay = false;
+        direction = forward ? 1 : -1;
+        scrolled = false;
+        pageLayoutAt = -240;
         resumePager(pager);
+        if (playback.bridge != null) playback.bridge.handoff();
+        playback.queueScan();
+        return;
       }
       int direction = forward ? 1 : -1;
       if (!pager.canScrollVertically(direction)) {
@@ -208,7 +246,6 @@ final class ReelNext {
             .getClass()
             .getMethod("smoothScrollBy", int.class, int.class)
             .invoke(pager, 0, direction * pager.getHeight());
-      if (pending() && playback.bridge != null) playback.bridge.handoff();
       playback.queueScan();
     } catch (ReflectiveOperationException | RuntimeException e) {
       playback.mod.trace("Reels navigation error: " + e.getClass().getSimpleName());

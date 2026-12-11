@@ -34,14 +34,10 @@ final class Metadata {
   final Method text, title, owner, description, content, contentMedia, extra, number;
   final Method[] variants, images;
   final Method story, storyMedia, storyTitle, storyMessage, storyActors;
-  final java.lang.reflect.Field coverUri;
-  String coverMedia, coverUrl;
-  Object coverRequest;
   String lastId;
   long lastRead;
 
   Metadata(FacebookModule mod, Reflect r) throws Exception {
-    coverUri = r.plan.containsKey("coverUri") ? r.field("coverUri") : null;
     this.mod = mod;
     content = r.method("metaContent");
     contentMedia = r.method("metaContentMedia");
@@ -106,9 +102,6 @@ final class Metadata {
     if (!expected.equals(lastId)) {
       lastId = expected;
       lastRead = 0;
-      coverMedia = null;
-      coverRequest = null;
-      coverUrl = null;
     }
     Item prior = get(expected);
     boolean complete =
@@ -119,26 +112,15 @@ final class Metadata {
     // A News Feed preview can expose only the soft, small image first. Keep
     // re-reading the active GraphQLMedia until a larger viewer image arrives.
     boolean lowArtwork = prior != null && prior.artUrl != null && prior.artGetter != 6;
-    if (now - lastRead < (complete && expected.equals(coverMedia) ? 15000 : 1000)) return;
+    if (now - lastRead < (complete && !lowArtwork ? 15000 : 1000)) return;
     lastRead = now;
     try {
       Object bundle = content.invoke(player);
       if (bundle != null) {
-        if (extra != null && coverUri != null) {
-          Object request = extra.invoke(bundle, "CoverImageParamsKey");
-          if (request != null && coverUri.getDeclaringClass().isInstance(request)) {
-            Object uri = coverUri.get(request);
-            if (uri instanceof android.net.Uri) {
-              coverMedia = expected;
-              coverRequest = request;
-              coverUrl = uri.toString();
-            }
-          }
-        }
         if (extra != null) accept(extra.invoke(bundle, "GraphQLMedia"), expected);
-        if (!complete(expected) || lowArtwork) accept(contentMedia.invoke(null, bundle), expected);
+        if (!complete || lowArtwork) accept(contentMedia.invoke(null, bundle), expected);
         for (Method variant : variants)
-          if (!complete(expected) || lowArtwork)
+          if (!complete || lowArtwork)
             try {
               accept(variant.invoke(null, bundle), expected);
             } catch (ReflectiveOperationException ignored) {
@@ -226,7 +208,10 @@ final class Metadata {
   }
 
   void capture(Object model, String id) {
-    if (id == null || id.isEmpty() || Boolean.TRUE.equals(reading.get())) return;
+    if (id == null
+        || id.isEmpty()
+        || Boolean.TRUE.equals(reading.get())
+        || (mod.playback != null && mod.playback.foregroundGesture())) return;
 
     reading.set(true);
     try {
@@ -312,7 +297,7 @@ final class Metadata {
   }
 
   static int artRank(int getter) {
-    return getter == 100 ? 4 : getter == 6 ? 3 : getter == 0 ? 2 : getter == 2 ? 1 : -1;
+    return getter == 6 ? 3 : getter == 0 ? 2 : getter == 2 ? 1 : -1;
   }
 
   static String clean(String s, int max) {

@@ -49,15 +49,7 @@ final class Artwork {
     attemptedUrl = null;
   }
 
-  Bitmap get(
-      String mediaId,
-      String url,
-      long area,
-      int getter,
-      NativeCover nativeCover,
-      android.app.Service service,
-      Object request,
-      String fallback) {
+  Bitmap get(String mediaId, String url, long area, int getter) {
     if (mediaId == null) return null;
     if (!mediaId.equals(id)) {
       generation++;
@@ -70,7 +62,7 @@ final class Artwork {
     }
     if (url != null
         && (!url.equals(attemptedUrl) || android.os.SystemClock.elapsedRealtime() >= retryAfter)
-        && (nativeCover != null || trusted(url))) {
+        && trusted(url)) {
       long ticket = ++generation;
       attemptedUrl = url;
       retryAfter = Long.MAX_VALUE;
@@ -79,37 +71,19 @@ final class Artwork {
       final int path = getter;
       worker.execute(
           () -> {
-            Bitmap nativeImage = null;
-            if (nativeCover != null && service != null && request != null) {
-              try {
-                nativeImage = nativeCover.load(service, request, () -> generation == ticket);
-              } catch (Exception | OutOfMemoryError ignored) {
-              }
-            }
             if (ticket != generation) return;
-            Bitmap fromUrl = nativeImage == null && trusted(url) ? fetch(url) : null;
-            boolean usedFallback =
-                nativeImage == null
-                    && fromUrl == null
-                    && fallback != null
-                    && !fallback.equals(url)
-                    && trusted(fallback);
-            Bitmap found =
-                nativeImage != null
-                    ? nativeImage
-                    : fromUrl != null ? fromUrl : usedFallback ? fetch(fallback) : null;
+            Bitmap found = fetch(url);
             main.post(
                 () -> {
                   if (ticket != generation || !expected.equals(id) || !url.equals(attemptedUrl))
                     return;
-                  if (found == null || usedFallback)
-                    retryAfter = android.os.SystemClock.elapsedRealtime() + 15000;
+                  if (found == null) retryAfter = android.os.SystemClock.elapsedRealtime() + 15000;
                   if (found != null
                       && (bitmap == null
-                          || (!usedFallback && Metadata.artRank(path) > bitmapRank)
+                          || Metadata.artRank(path) > bitmapRank
                           || (Metadata.artRank(path) == bitmapRank && quality > bitmapArea))) {
                     bitmap = found;
-                    bitmapRank = usedFallback ? -1 : Metadata.artRank(path);
+                    bitmapRank = Metadata.artRank(path);
                     bitmapArea = quality;
                     try {
                       changed.run();

@@ -28,9 +28,6 @@ final class MediaBridge {
   String lastMetadata = "", lastNotification = "", sessionTarget = "";
   final Reflect plan;
   final Bitmap fallbackCover = makeCover();
-  String nativeArtId;
-  Bitmap nativeArt;
-  NativeCover coverLoader;
   int rewindIcon = android.R.drawable.ic_media_rew, forwardIcon = android.R.drawable.ic_media_ff;
   final Artwork artwork =
       new Artwork(
@@ -40,18 +37,9 @@ final class MediaBridge {
           });
   final Handler main = new Handler(Looper.getMainLooper());
 
-  final VideoFrame frames = new VideoFrame(main);
-
   MediaBridge(FacebookModule mod, Playback p, Reflect r) throws Exception {
     this.mod = mod;
     plan = r;
-    if (r.plan.containsKey("coverFetch")) {
-      try {
-        coverLoader = new NativeCover(r);
-      } catch (Exception e) {
-        mod.failureOnce("cover_loader", FacebookModule.reason(e));
-      }
-    }
     playback = p;
     context = p.context;
     serviceClass = Class.forName(Resolver.SERVICE, false, r.loader);
@@ -61,26 +49,6 @@ final class MediaBridge {
         || (info.getForegroundServiceType() & 2) == 0
         || !context.getApplicationInfo().processName.equals(info.processName))
       throw new IllegalStateException("Native media service manifest incompatible");
-    mod.hookSafe(
-        MediaSession.class.getMethod("setMetadata", MediaMetadata.class),
-        call -> {
-          Object result = call.proceed();
-          if (call.receiver() != session && call.arg(0) instanceof MediaMetadata) {
-            MediaMetadata metadata = (MediaMetadata) call.arg(0);
-            String id = metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
-            Bitmap art = metadata.getBitmap(MediaMetadata.METADATA_KEY_ART);
-            if (art == null) art = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-            final Bitmap cover = art;
-            if (id != null && cover != null)
-              main.post(
-                  () -> {
-                    nativeArtId = id;
-                    nativeArt = cover;
-                    if (id.equals(playback.id)) update();
-                  });
-          }
-          return result;
-        });
     mod.hookSafe(
         inherited(serviceClass, "onStartCommand", Intent.class, int.class, int.class),
         c -> {
@@ -353,31 +321,12 @@ final class MediaBridge {
         mod.trace("session target=viewer");
       }
     }
-    boolean nativeCover =
-        playback.metadata != null && playback.id.equals(playback.metadata.coverMedia);
-    String url = nativeCover ? playback.metadata.coverUrl : source == null ? null : source.artUrl;
     Bitmap actualArt =
         artwork.get(
             playback.id,
-            url,
+            source == null ? null : source.artUrl,
             source == null ? -1 : source.artArea,
-            nativeCover ? 100 : source == null ? -1 : source.artGetter,
-            nativeCover ? coverLoader : null,
-            service,
-            nativeCover ? playback.metadata.coverRequest : null,
-            source == null ? null : source.artUrl);
-    boolean feed =
-        candidate != null
-            && (candidate.origin == null || !candidate.origin.startsWith("fb_shorts_"));
-    if (feed
-        && (!nativeCover
-            || actualArt == null
-            || Math.max(actualArt.getWidth(), actualArt.getHeight()) < 480)) {
-      Bitmap frame = frames.get(playback.id, playback.background ? null : sourceView);
-      if (frame != null) actualArt = frame;
-    }
-    if (playback.id.equals(nativeArtId) && nativeArt != null && !nativeArt.isRecycled())
-      actualArt = nativeArt;
+            source == null ? -1 : source.artGetter);
     String signature =
         playback.id
             + "\n"

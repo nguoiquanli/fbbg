@@ -6,7 +6,7 @@ Module LSPosed API 102 cho Android 11 trở lên. Package module là `com.nguoiq
 
 Module quan sát trình phát video của Facebook, chọn video đang phát và công bố trạng thái, vị trí, tên, tác giả và ảnh bìa qua Android MediaSession. Khi có nhiều video đang chạy, module ưu tiên phần video chiếm diện tích hiển thị lớn hơn, sau đó xét lần phát gần nhất. Khi Facebook đổi Activity, vuốt hoặc giải phóng player, module chỉ cập nhật lựa chọn. Các nút video trước và kế tiếp yêu cầu chính danh sách Reels cuộn sang trang tương ứng khi danh sách hỗ trợ thao tác này.
 
-Trên Facebook 589.0.0.103.55 (707827137), ảnh ưu tiên lấy qua Fresco từ `CoverImageParamsKey` của video đang phát. Nếu yêu cầu ảnh thất bại, module thử URL ảnh bìa rồi ảnh GraphQL cùng video. Hai nút tua dùng biểu tượng `SKIP_BACKWARD_10`, `SKIP_FORWARD_10` và tua 10 giây. Khi trình phát nền riêng của Facebook tiếp quản dịch vụ, module nhường MediaSession cho Facebook.
+Ảnh bìa dùng URL từ GraphQL của video hiện tại. Khi không có ảnh, MediaSession hiển thị ảnh mặc định của module. Hai nút tua dùng biểu tượng `SKIP_BACKWARD_10`, `SKIP_FORWARD_10` và tua 10 giây. Khi trình phát nền riêng của Facebook tiếp quản dịch vụ, module nhường MediaSession cho Facebook.
 
 Khi ra nền, module tạm áp dụng Data Saver và chọn track có độ phân giải thấp nhất. Khi trở lại, bộ chọn yêu cầu track cao nhất, cho bộ điều chỉnh bitrate đánh giá rồi khôi phục Auto hoặc mức thủ công. Với video đang tạm dừng, thời hạn 1,5 giây bảo đảm track cao nhất được trả về lựa chọn trước đó. Data Saver được khôi phục trên bộ nhớ đệm của trình phát. Cài đặt lưu trên đĩa vẫn do Facebook quản lý.
 

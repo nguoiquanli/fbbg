@@ -7,6 +7,7 @@ import android.content.*;
 import android.graphics.Rect;
 import android.media.AudioManager;
 import android.os.*;
+import android.view.MotionEvent;
 import android.view.View;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
@@ -31,7 +32,10 @@ final class Playback {
   String departingId;
   float departingRate;
   boolean recoverPause;
-  boolean dispatchingLifecyclePause;
+  final ThreadLocal<Boolean> dispatchingLifecyclePause = new ThreadLocal<>();
+  volatile long backgroundSince;
+  private volatile boolean touchInProgress;
+  private volatile long touchSettlesAt;
   Method speedSetter;
 
   void snapshotDeparture() {
@@ -153,17 +157,21 @@ final class Playback {
               && !Boolean.TRUE.equals(reading.get())
               && (background || SystemClock.elapsedRealtime() < leavingUntil)
               && (lifecyclePause(cause)
-                  || (dispatchingLifecyclePause
+                  || (cause.equals("BY_AUTOPLAY")
+                      && target == departingPlayer
+                      && Boolean.TRUE.equals(dispatchingLifecyclePause.get()))
+                  || (Boolean.TRUE.equals(dispatchingLifecyclePause.get())
                       && cause.equals("BY_USER")
                       && target == departingPlayer))
               && Objects.equals(id, identity(target))) return null;
           boolean departed =
-              target == departingPlayer
-                  && (background || SystemClock.elapsedRealtime() < leavingUntil);
+              target == departingPlayer && SystemClock.elapsedRealtime() < leavingUntil;
           Object result = call.proceed();
           main.post(
               () -> {
-                if (departed && (cause.equals("BY_AUTOPLAY") || lifecyclePause(cause))) {
+                if (departed
+                    && target == departingPlayer
+                    && (cause.equals("BY_AUTOPLAY") || lifecyclePause(cause))) {
                   recoverPause = true;
                   if (background) resumeDeparture();
                 }
@@ -209,12 +217,24 @@ final class Playback {
             snapshotDeparture();
             setBackground(true);
           }
-          dispatchingLifecyclePause = true;
+          dispatchingLifecyclePause.set(true);
           try {
             return call.proceed();
           } finally {
-            dispatchingLifecyclePause = false;
+            dispatchingLifecyclePause.remove();
           }
+        });
+    mod.hookSafe(
+        Activity.class.getMethod("dispatchTouchEvent", MotionEvent.class),
+        call -> {
+          int action = ((MotionEvent) call.arg(0)).getActionMasked();
+          if (action == MotionEvent.ACTION_DOWN) touchInProgress = true;
+          if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            touchInProgress = false;
+            touchSettlesAt = SystemClock.elapsedRealtime() + 180;
+            queueScan();
+          }
+          return call.proceed();
         });
     callbacks =
         new Application.ActivityLifecycleCallbacks() {
@@ -230,7 +250,10 @@ final class Playback {
             foreground();
           }
 
-          public void onActivityPaused(Activity a) {}
+          public void onActivityPaused(Activity a) {
+            touchInProgress = false;
+            touchSettlesAt = 0;
+          }
 
           public void onActivityStopped(Activity a) {
             started.remove(a);
@@ -286,6 +309,7 @@ final class Playback {
         || !syncIdentity()) return;
     if (recoverPause && !isPlaying()) {
       recoverPause = false;
+      mod.trace("Resumed playback after a departure pause");
       invoke(play, player, reason);
     }
     if (departingRate > 1f && Math.abs(speed() - departingRate) > 0.05f)
@@ -294,6 +318,11 @@ final class Playback {
   }
 
   void foreground() {
+    if (next.pending()) {
+      next.cancel();
+      mod.trace("Foreground resumed during Reels handoff");
+      queueScan();
+    }
     departingPlayer = null;
     recoverPause = false;
     main.removeCallbacks(confirmLeave);
@@ -304,10 +333,18 @@ final class Playback {
   void setBackground(boolean value) {
     if (value != background) {
       background = value;
+      backgroundSince = value ? SystemClock.elapsedRealtime() : 0;
       mod.trace("Background=" + value);
+      if (value) resumeDeparture();
       transition();
-      if (value) main.postDelayed(this::resumeDeparture, 200);
     }
+  }
+
+  boolean applyBackgroundQuality() {
+    return background
+        && backgroundSince != 0
+        && SystemClock.elapsedRealtime() - backgroundSince >= 1800
+        && !next.pending();
   }
 
   void transition() {
@@ -327,9 +364,20 @@ final class Playback {
     }
   }
 
+  boolean foregroundGesture() {
+    return !background && (touchInProgress || SystemClock.elapsedRealtime() < touchSettlesAt);
+  }
+
   void scan() {
+    if (foregroundGesture()) return;
     if (next.pending()) {
-      next.checkHandoff();
+      try {
+        next.checkHandoff();
+      } catch (RuntimeException e) {
+        next.cancel();
+        mod.trace("Reels layout failed: " + e.getClass().getSimpleName());
+      }
+      if (next.pending()) queueScan();
       return;
     }
     Object best = null;
@@ -395,7 +443,7 @@ final class Playback {
     player = target;
     userPaused = false;
     missingSince = 0;
-    transition();
+    if (background) transition();
     main.removeCallbacks(endHandoff);
     if (player == null && bridge != null) {
       bridge.handoff();
