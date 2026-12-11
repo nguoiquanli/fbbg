@@ -33,7 +33,7 @@ Compatibility has been studied against Facebook 589.0.0.103.55. Other versions d
 
 Build requirements: JDK 21, Android SDK Platform 35, Build Tools 35.0.0, Python 3, curl, zip, and unzip. Set `ANDROID_HOME`, `KEYSTORE_PATH`, `KEYSTORE_ALIAS`, `KEYSTORE_PASSWORD`, and `KEYSTORE_ENTRY_PASSWORD`; then run `bash build.sh release` or `bash build.sh debug`. Output APKs are in `build/`.
 
-The source repository builds and publishes signed APKs. The LSPosed repository can fetch the public official release using [this token-free workflow template](docs/lsposed-sync.yml), run manually or on its schedule. Copy the template to `.github/workflows/sync.yml` **in the LSPosed repository** and allow its Actions to write repository contents. No personal access token is required. Alternatively, upload the official APK manually when creating a Release there. The LSPosed repository needs a nonempty description and a Release tagged `VersionCode-VersionName`.
+The build workflow publishes signed APKs when `main` changes or when run manually.
 
 </details>
 

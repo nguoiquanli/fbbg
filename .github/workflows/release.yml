@@ -89,3 +89,48 @@ jobs:
           else
             gh release create "$tag" "$release_apk" "$debug_apk" --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --latest
           fi
+      - name: Publish official APK to LSPosed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LSPOSED_RELEASE_TOKEN: ${{ secrets.LSPOSED_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping LSPosed publication."
+            exit 0
+          fi
+          : "${LSPOSED_RELEASE_TOKEN:?Set LSPOSED_RELEASE_TOKEN with Contents write access to Xposed-Modules-Repo/cv.nguoiquanli.fbbg}"
+          target=Xposed-Modules-Repo/cv.nguoiquanli.fbbg
+          apk=build/FacebookBackgroundPlayback.apk
+          readarray -t version < <(python3 - <<'PY'
+          from xml.etree import ElementTree
+          ns = "{http://schemas.android.com/apk/res/android}"
+          root = ElementTree.parse("AndroidManifest.xml").getroot()
+          print(root.attrib[ns + "versionCode"])
+          print(root.attrib[ns + "versionName"])
+          PY
+          )
+          tag="${version[0]}-${version[1]}"
+          digest="sha256:$(sha256sum "$apk" | cut -d ' ' -f 1)"
+          source_digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "FacebookBackgroundPlayback.apk") | .digest')
+          [[ "$source_digest" == "$digest" ]] || { echo "Upstream release digest does not match the local APK."; exit 1; }
+          export GH_TOKEN="$LSPOSED_RELEASE_TOKEN"
+          # Check access before publishing so a missing grant fails visibly.
+          gh api "repos/$target" >/dev/null
+          {
+            printf 'Official signed APK from [source release](https://github.com/%s/releases/tag/%s).\n\n' "$GITHUB_REPOSITORY" "$tag"
+            printf 'Commit: %s\n\nSHA-256: `%s`\n' "$GITHUB_SHA" "${digest#sha256:}"
+          } > "$RUNNER_TEMP/lsposed-notes.md"
+          title="Facebook Background Playback ${version[1]}"
+          if existing=$(gh api "repos/$target/releases/tags/$tag" 2>/dev/null); then
+            published=$(jq -r --arg apk "${apk##*/}" '.assets[] | select(.name == $apk) | .digest' <<< "$existing")
+            if [[ "$published" == "$digest" ]]; then
+              echo "LSPosed release already has the matching official APK."
+              exit 0
+            fi
+            gh release upload "$tag" "$apk" --repo "$target" --clobber
+            gh release edit "$tag" --repo "$target" --title "$title" --notes-file "$RUNNER_TEMP/lsposed-notes.md"
+          else
+            gh release create "$tag" "$apk" --repo "$target" --target main --title "$title" --notes-file "$RUNNER_TEMP/lsposed-notes.md"
+          fi
