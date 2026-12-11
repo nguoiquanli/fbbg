@@ -32,8 +32,12 @@ final class Quality {
       Pattern.compile(
           "(?i)(?:^|[^0-9])([0-9]{2,4})p(?:$|[^a-z])|[x×]([0-9]{2,4})(?:$|[^0-9])|^([0-9]{2,4})$");
 
+  private static final long MIN_BOOST_MS = 1200;
+  private static final long MAX_BOOST_MS = 4500;
+
   static final class Slot {
     String id, beforeLabel, applied;
+    volatile String downstream;
     boolean changed, boosting;
     long boostAt;
     volatile Handler handler;
@@ -147,6 +151,15 @@ final class Quality {
           r.method("qualityFormat"),
           c -> {
             Object service = c.receiver(), result = c.proceed();
+            Object format = c.arg(0);
+            if (format != null) {
+              String downstream = Reflect.string(trackId.get(format));
+              synchronized (slots) {
+                for (Slot slot : slots.values())
+                  if (slot.service != null && slot.service.get() == service)
+                    slot.downstream = downstream;
+              }
+            }
             observe(service);
             return result;
           });
@@ -171,11 +184,7 @@ final class Quality {
                 || slot.handler == null
                 || slot.handler.getLooper() != Looper.myLooper()) return c.proceed();
             apply(e, slot);
-            Object result = c.proceed();
-            synchronized (slot) {
-              if (slot.boosting && !playback.background) finishRestore(e, slot);
-            }
-            return result;
+            return c.proceed();
           });
   }
 
@@ -359,7 +368,7 @@ final class Quality {
   }
 
   void apply(Object e, Slot s) {
-    if (playback.next.pending() || playback.foregroundGesture()) return;
+    if (playback.background && playback.next.pending()) return;
     synchronized (s) {
       try {
         boolean matching = playback.player != null && s.id.equals(playback.id);
@@ -387,13 +396,16 @@ final class Quality {
           return;
         }
         if (!s.changed) return;
-        if (!matching || playback.background) {
+        if (!matching || playback.background || s.beforeLabel != null) {
           finishRestore(e, s);
           return;
         }
         if (s.boosting) {
-          // A paused stream can stop evaluating. Never leave it pinned at maximum.
-          if (SystemClock.elapsedRealtime() - s.boostAt >= 1500) finishRestore(e, s);
+          long elapsed = SystemClock.elapsedRealtime() - s.boostAt;
+          // Keep the override until the high track actually reaches the decoder.
+          if (elapsed >= MAX_BOOST_MS
+              || (elapsed >= MIN_BOOST_MS && Objects.equals(s.applied, s.downstream)))
+            finishRestore(e, s);
           return;
         }
         String[] high = extreme(e, true);
@@ -406,6 +418,7 @@ final class Quality {
           finishRestore(e, s);
           return;
         }
+        mod.trace("Requested foreground quality boost");
         s.applied = high[0];
         s.boosting = true;
         s.boostAt = SystemClock.elapsedRealtime();
@@ -415,7 +428,7 @@ final class Quality {
               Object v = weak.get();
               if (v != null && slots.get(v) == s) apply(v, s);
             },
-            1600);
+            MAX_BOOST_MS);
       } catch (Exception error) {
         mod.failureOnce("quality_apply", "Chất lượng: " + FacebookModule.reason(error));
       }
@@ -447,12 +460,15 @@ final class Quality {
       for (Map.Entry<Object, Slot> entry : slots.entrySet()) {
         Slot s = entry.getValue();
         WeakReference<Object> weak = new WeakReference<>(entry.getKey());
-        if (s.handler != null)
-          s.handler.post(
+        if (s.handler != null) {
+          Runnable update =
               () -> {
                 Object e = weak.get();
                 if (e != null && slots.get(e) == s) apply(e, s);
-              });
+              };
+          if (playback.background) s.handler.post(update);
+          else s.handler.postAtFrontOfQueue(update);
+        }
       }
     }
   }

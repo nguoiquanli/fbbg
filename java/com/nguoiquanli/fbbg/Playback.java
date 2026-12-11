@@ -89,6 +89,7 @@ final class Playback {
     }
     return true;
   }
+
   boolean scanQueued;
   Metadata metadata;
   Quality quality;
@@ -245,8 +246,19 @@ final class Playback {
           Object target = call.receiver();
           String releaseReason = BuildConfig.DIAGNOSTICS ? String.valueOf(call.arg(0)) : null;
           String releasedId = target == player ? id : null;
-          boolean recover = background && !userPaused && releasedId != null
-              && Boolean.TRUE.equals(invoke(playing, target));
+          if (BuildConfig.DIAGNOSTICS && releasedId != null && background) {
+            long age = backgroundSince == 0 ? -1 : SystemClock.elapsedRealtime() - backgroundSince;
+            mod.trace("Background release after " + age + " ms, reason=" + releaseReason);
+            StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+            for (int i = 2; i < Math.min(stack.length, 10); i++)
+              mod.trace(
+                  "Release frame " + stack[i].getClassName() + "." + stack[i].getMethodName());
+          }
+          boolean recover =
+              background
+                  && !userPaused
+                  && releasedId != null
+                  && Boolean.TRUE.equals(invoke(playing, target));
           Object result = call.proceed();
           main.post(
               () -> {
@@ -298,8 +310,8 @@ final class Playback {
         call -> {
           int action = ((MotionEvent) call.arg(0)).getActionMasked();
           gesture.onTouch((MotionEvent) call.arg(0));
+          next.observeTouch((MotionEvent) call.arg(0));
           if (action == MotionEvent.ACTION_DOWN) {
-            next.cancelForegroundMove();
             touchInProgress = true;
           }
           if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -329,6 +341,7 @@ final class Playback {
             if (resumedActivity == a) resumedActivity = null;
             touchInProgress = false;
             touchSettlesAt = 0;
+            next.cancelForegroundMove();
             gesture.clear();
           }
 
@@ -607,7 +620,8 @@ final class Playback {
 
   final Runnable endHandoff =
       () -> {
-        if (player == null && bridge != null && !next.pending() && releasedMedia == null) bridge.stop();
+        if (player == null && bridge != null && !next.pending() && releasedMedia == null)
+          bridge.stop();
       };
 
   void select(Object target, String media) {

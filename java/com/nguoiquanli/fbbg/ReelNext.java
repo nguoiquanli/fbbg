@@ -2,7 +2,9 @@
 package com.nguoiquanli.fbbg;
 
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -60,6 +62,45 @@ final class ReelNext {
   private long foregroundExpires;
   private boolean foregroundForward;
 
+  private float touchX, touchY;
+  private static final long WAIT_FOR_REEL_MS = 1800;
+
+  void observeTouch(MotionEvent touch) {
+    if (playback.background) return;
+    switch (touch.getActionMasked()) {
+      case MotionEvent.ACTION_DOWN:
+        cancelForegroundMove();
+        ViewGroup list = pager();
+        View source = list == null ? null : pageIn(playback.candidates.get(playback.player), list);
+        if (source == null
+            || playback.id == null
+            || source.getTop() > list.getHeight() / 2
+            || source.getBottom() <= list.getHeight() / 2) return;
+        foregroundPager = new WeakReference<>(list);
+        foregroundSource = playback.id;
+        touchX = touch.getX();
+        touchY = touch.getY();
+        break;
+      case MotionEvent.ACTION_UP:
+        ViewGroup touchedList = foregroundPager.get();
+        if (foregroundSource == null || touchedList == null || foregroundExpires != 0) return;
+        float dy = touch.getY() - touchY;
+        int threshold = ViewConfiguration.get(playback.context).getScaledTouchSlop();
+        if (Math.abs(dy) <= threshold || Math.abs(dy) <= Math.abs(touch.getX() - touchX)) {
+          cancelForegroundMove();
+          return;
+        }
+        foregroundForward = dy < 0;
+        foregroundPrevious = foregroundForward ? null : previousIdIn(touchedList);
+        foregroundExpires = SystemClock.elapsedRealtime() + WAIT_FOR_REEL_MS;
+        break;
+      case MotionEvent.ACTION_CANCEL:
+      case MotionEvent.ACTION_POINTER_DOWN:
+        cancelForegroundMove();
+        break;
+    }
+  }
+
   void cancelForegroundMove() {
     foregroundExpires = 0;
     foregroundPager.clear();
@@ -76,11 +117,13 @@ final class ReelNext {
     }
     if (id == null
         || id.equals(foregroundSource)
-        || (!foregroundForward && !id.equals(foregroundPrevious))) return;
+        || (!foregroundForward && foregroundPrevious != null && !id.equals(foregroundPrevious)))
+      return;
     View page = pageIn(playback.candidates.get(player), list);
     int center = list.getHeight() / 2;
     if (page == null || page.getTop() > center || page.getBottom() <= center) return;
     recordHandoff(list, foregroundSource, id, foregroundForward);
+    playback.mod.trace("Recorded foreground Reel transition, forward=" + foregroundForward);
     cancelForegroundMove();
   }
 
@@ -129,6 +172,8 @@ final class ReelNext {
       previousReels.addLast(sourceId);
     } else if (newId.equals(previousReels.peekLast())) {
       previousReels.removeLast();
+    } else {
+      previousReels.clear();
     }
     historyCurrent = newId;
   }
@@ -406,7 +451,7 @@ final class ReelNext {
       foregroundSource = playback.id;
       foregroundPrevious = previous;
       foregroundForward = forward;
-      foregroundExpires = SystemClock.elapsedRealtime() + 1800;
+      foregroundExpires = SystemClock.elapsedRealtime() + WAIT_FOR_REEL_MS;
       boolean handled =
           pager.performAccessibilityAction(
               forward

@@ -8,7 +8,7 @@ Module quan sát trình phát video của Facebook, chọn video đang phát và
 
 Ảnh bìa dùng URL từ GraphQL của video hiện tại. Khi không có ảnh, MediaSession hiển thị ảnh mặc định của module. Hai nút tua ±10 giây ưu tiên biểu tượng Facebook khi tìm được đúng cặp. Nếu tài nguyên không có, module dùng cặp biểu tượng Android cũ. Khi trình phát nền riêng của Facebook tiếp quản dịch vụ, module nhường MediaSession cho Facebook.
 
-Khi ra nền, module tạm áp dụng Data Saver và chọn track có độ phân giải thấp nhất. Khi trở lại, bộ chọn yêu cầu track cao nhất, cho bộ điều chỉnh bitrate đánh giá rồi khôi phục Auto hoặc mức thủ công. Với video đang tạm dừng, thời hạn 1,5 giây bảo đảm track cao nhất được trả về lựa chọn trước đó. Data Saver được khôi phục trên bộ nhớ đệm của trình phát. Cài đặt lưu trên đĩa vẫn do Facebook quản lý.
+Khi ra nền, module tạm áp dụng Data Saver và chọn track có độ phân giải thấp nhất. Khi trở lại, bộ chọn yêu cầu track cao nhất, cho bộ điều chỉnh bitrate đánh giá rồi khôi phục Auto hoặc mức thủ công. Mức thủ công được khôi phục trực tiếp. Với Auto, module giữ mức cao cho đến khi bộ giải mã nhận track mới hoặc hết 4,5 giây. Data Saver được khôi phục trên bộ nhớ đệm của trình phát. Cài đặt lưu trên đĩa vẫn do Facebook quản lý.
 
 ## Build và phát hành
 
