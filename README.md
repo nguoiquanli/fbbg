@@ -1,34 +1,40 @@
 <p align="center">
-  <img src="res/drawable/app_icon.png" width="112" alt="Biểu tượng Facebook Background Playback">
+  <img src="res/drawable/app_icon.png" width="112" alt="Facebook Background Playback icon">
 </p>
 
-# Facebook Background Playback
+<h1 align="center">Facebook Background Playback</h1>
 
-Nghe video và Reels của Facebook khi chuyển ứng dụng hoặc khóa màn hình. Điều khiển phát, tạm dừng, tua ±10 giây và chuyển Reel từ MediaSession.
+<p align="center">Keep Facebook videos and Reels playing when you switch apps or lock your screen.</p>
 
-**Android 11+** · **LSPosed API 102** · **Package `cv.nguoiquanli.fbbg`**
+<p align="center">
+  <a href="https://github.com/nguoiquanli/fbbg/releases/latest">Download</a> ·
+  <a href="https://github.com/Xposed-Modules-Repo/cv.nguoiquanli.fbbg">LSPosed listing</a> ·
+  <a href="https://github.com/nguoiquanli/fbbg/issues">Report an issue</a>
+</p>
 
-| Tải xuống | Dùng khi |
-| --- | --- |
-| [APK chính thức](https://github.com/nguoiquanli/fbbg/releases/download/2147483647-5.0.0/FacebookBackgroundPlayback.apk) | Sử dụng hằng ngày |
-| [APK debug](https://github.com/nguoiquanli/fbbg/releases/download/2147483647-5.0.0/FacebookBackgroundPlayback-debug.apk) | Gửi log tại `/sdcard/Download/fbbg` |
-| [Kho module LSPosed](https://github.com/Xposed-Modules-Repo/cv.nguoiquanli.fbbg/releases) | Tìm bản chính thức trong kho module |
+**Android 11+** · **LSPosed API 102** · **Package:** `cv.nguoiquanli.fbbg`
 
-## Cài đặt
+## Features
 
-1. Cài một trong hai APK. Nếu đang dùng package cũ `com.nguoiquanli.fbbg`, hãy tắt module cũ trong LSPosed để tránh hai module cùng hook Facebook.
-2. Bật module mới trong LSPosed và chọn **Facebook** hoặc **Facebook Morphe**.
-3. Buộc dừng Facebook rồi mở lại. Phát video và thử bấm Home để kiểm tra điều khiển media.
+- Keep Facebook videos and Reels playing in the background, including while the screen is locked.
+- Play, pause, seek ±10 seconds, and switch Reels from Android's media controls.
+- Automatically enable Data Saver and lower video quality in the background, then restore your selected quality when you return.
 
-Module giảm chất lượng và bật Data Saver khi phát nền. Khi quay lại Facebook, module khôi phục chế độ chất lượng đã chọn. Mã nhận diện player được đối chiếu với Facebook 589.0.0.103.55. Mức tương thích của bản Facebook khác phụ thuộc vào các điểm hook tìm được.
+## Install
+
+1. Download the [official APK](https://github.com/nguoiquanli/fbbg/releases/latest) for everyday use. For diagnostics, install the [debug APK](https://github.com/nguoiquanli/fbbg/releases/latest); it saves logs under `/sdcard/Download/fbbg`.
+2. If you used the old package `com.nguoiquanli.fbbg`, disable it in LSPosed. Enable this module and scope it to **Facebook** or **Facebook Morphe**.
+3. Force stop and reopen Facebook. Play a video, then press Home to use Android's media controls.
+
+Compatibility has been studied against Facebook 589.0.0.103.55. Other versions depend on whether the module can identify their corresponding player hooks.
 
 <details>
-<summary>Build từ mã nguồn</summary>
+<summary>Build and publish</summary>
 
-Cần JDK 21, Android SDK Platform 35, Build Tools 35.0.0, Python 3, curl, zip và unzip. Đặt `ANDROID_HOME` và các biến ký APK `KEYSTORE_PATH`, `KEYSTORE_ALIAS`, `KEYSTORE_PASSWORD`, `KEYSTORE_ENTRY_PASSWORD`. Chạy `bash build.sh release` hoặc `bash build.sh debug`. APK nằm trong `build/`.
+Build requirements: JDK 21, Android SDK Platform 35, Build Tools 35.0.0, Python 3, curl, zip, and unzip. Set `ANDROID_HOME`, `KEYSTORE_PATH`, `KEYSTORE_ALIAS`, `KEYSTORE_PASSWORD`, and `KEYSTORE_ENTRY_PASSWORD`; then run `bash build.sh release` or `bash build.sh debug`. Output APKs are in `build/`.
 
-Workflow **Sync official APK to LSPosed** xuất bản APK chính thức sau khi Release gốc thành công. Để bật, đặt secret `LSPOSED_RELEASE_TOKEN` có quyền **Contents: Read and write** trên repo `Xposed-Modules-Repo/cv.nguoiquanli.fbbg`. Có thể chạy workflow thủ công để đồng bộ Release đã có.
+The source repository builds and publishes signed APKs. The LSPosed repository can fetch the public official release using [this token-free workflow template](docs/lsposed-sync.yml), run manually or on its schedule. Copy the template to `.github/workflows/sync.yml` **in the LSPosed repository** and allow its Actions to write repository contents. No personal access token is required. Alternatively, upload the official APK manually when creating a Release there. The LSPosed repository needs a nonempty description and a Release tagged `VersionCode-VersionName`.
 
 </details>
 
-[GNU GPL v3](LICENSE) · [Báo lỗi](https://github.com/nguoiquanli/fbbg/issues)
+[GNU GPL v3](LICENSE)

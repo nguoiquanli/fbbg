@@ -1,0 +1,56 @@
+# Copy this file to .github/workflows/sync.yml in
+# Xposed-Modules-Repo/cv.nguoiquanli.fbbg. It runs with that repository's
+# automatic GITHUB_TOKEN; no personal access token is needed.
+name: Import official APK
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-official-apk
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_REPO: nguoiquanli/fbbg
+      APK_NAME: FacebookBackgroundPlayback.apk
+    steps:
+      - name: Verify and publish signed APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$SOURCE_REPO/releases/latest")
+          tag=$(jq -er '.tag_name' <<< "$release")
+          [[ "$tag" =~ ^[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          digest=$(jq -er --arg name "$APK_NAME" '.assets[] | select(.name == $name) | .digest' <<< "$release")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          gh release download "$tag" --repo "$SOURCE_REPO" --pattern "$APK_NAME" --dir "$work"
+          printf '%s  %s\n' "${digest#sha256:}" "$work/$APK_NAME" | sha256sum --check
+          [[ "$(unzip -p "$work/$APK_NAME" META-INF/xposed/java_init.list)" == cv.nguoiquanli.fbbg.FacebookModule ]]
+          {
+            printf 'Official signed APK mirrored from [source release](https://github.com/%s/releases/tag/%s).\n\n' "$SOURCE_REPO" "$tag"
+            printf 'SHA-256: `%s`\n' "${digest#sha256:}"
+          } > "$work/notes.md"
+          title="Facebook Background Playback ${tag#*-}"
+          if existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null); then
+            current=$(jq -r --arg name "$APK_NAME" '.assets[] | select(.name == $name) | .digest' <<< "$existing")
+            if [[ "$current" == "$digest" ]]; then
+              echo "Already published: $tag"
+              exit 0
+            fi
+            gh release upload "$tag" "$work/$APK_NAME" --clobber
+            gh release edit "$tag" --title "$title" --notes-file "$work/notes.md"
+          else
+            gh release create "$tag" "$work/$APK_NAME" --target "$GITHUB_REF_NAME" --title "$title" --notes-file "$work/notes.md"
+          fi
