@@ -1,0 +1,69 @@
+name: Build and release FBBg
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+concurrency:
+  group: fbbg-package-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK components
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build and verify the signed module
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          KEYSTORE_ENTRY_PASSWORD: ${{ secrets.KEYSTORE_ENTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_B64:?Missing KEYSTORE_B64}" "${KEYSTORE_ALIAS:?Missing KEYSTORE_ALIAS}"
+          : "${KEYSTORE_PASSWORD:?Missing KEYSTORE_PASSWORD}" "${KEYSTORE_ENTRY_PASSWORD:?Missing KEYSTORE_ENTRY_PASSWORD}"
+          umask 077
+          export KEYSTORE_PATH="$RUNNER_TEMP/fbbg.jks"
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          bash build.sh
+      - name: Publish APK to the package release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: com.nguoiquanli.fbbg
+        run: |
+          set -euo pipefail
+          # A manual rerun of an old commit must not roll the release back.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping publication."
+            exit 0
+          fi
+          apk="$TAG-${GITHUB_SHA:0:7}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.apk"
+          mv "build/$TAG.apk" "build/$apk"
+          digest=$(sha256sum "build/$apk" | cut -d' ' -f1)
+          printf 'Commit %s\n\nSHA-256 (%s)\n\n%s\n' "$GITHUB_SHA" "$apk" "$digest" > "$RUNNER_TEMP/notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "build/$apk"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true
+            gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" "build/$apk" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/asset-names"
+          while IFS= read -r older; do
+            if [[ "$older" =~ ^com\.nguoiquanli\.fbbg-[0-9a-f]{7}-[0-9]+-[0-9]+\.apk$ && "$older" != "$apk" ]]; then
+              gh release delete-asset "$TAG" "$older" --yes
+            fi
+          done < "$RUNNER_TEMP/asset-names"

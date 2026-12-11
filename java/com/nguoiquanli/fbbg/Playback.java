@@ -1,0 +1,458 @@
+package com.nguoiquanli.fbbg;
+
+import android.app.Activity;
+import android.app.Application;
+import android.app.Instrumentation;
+import android.content.*;
+import android.graphics.Rect;
+import android.media.AudioManager;
+import android.os.*;
+import android.view.View;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.*;
+import java.util.*;
+
+final class Playback {
+  final FacebookModule mod;
+  final Context context;
+  final Handler main = new Handler(Looper.getMainLooper());
+  final Method play, pause, playing, params, position, seek, speed;
+  final Field videoId, durationField;
+  final Object reason;
+  final ReelNext next = new ReelNext(this);
+  final Map<Object, Candidate> candidates = Collections.synchronizedMap(new WeakHashMap<>());
+  final ThreadLocal<Boolean> reading = new ThreadLocal<>();
+  final Set<Activity> started = Collections.newSetFromMap(new WeakHashMap<>());
+  volatile Object player;
+  volatile String id;
+  volatile boolean ready, background, userPaused;
+  volatile long leavingUntil;
+  long missingSince;
+  boolean scanQueued;
+  Metadata metadata;
+  Quality quality;
+  DataSaver saver;
+  MediaBridge bridge;
+  Application.ActivityLifecycleCallbacks callbacks;
+  BroadcastReceiver noisy;
+
+  static final class Candidate {
+    WeakReference<View> view;
+    String origin;
+    long lastPlay;
+  }
+
+  Playback(FacebookModule mod, Reflect r, Context context) throws Exception {
+    this.mod = mod;
+    this.context = context;
+    play = r.method("play");
+    pause = r.method("pause");
+    playing = r.method("playing");
+    params = r.method("params");
+    videoId = r.field("videoId");
+    durationField = r.field("durationField");
+    position = optional(r, "position");
+    seek = optional(r, "seek");
+    speed = optional(r, "speed");
+    reason =
+        Arrays.stream(play.getParameterTypes()[0].getEnumConstants())
+            .filter(value -> ((Enum<?>) value).name().equals("BY_USER"))
+            .findFirst()
+            .get();
+  }
+
+  private static Method optional(Reflect r, String role) throws Exception {
+    return r.plan.containsKey(role) ? r.method(role) : null;
+  }
+
+  private Candidate candidate(Object object) {
+    Candidate c = candidates.get(object);
+    if (c == null) {
+      c = new Candidate();
+      candidates.put(object, c);
+    }
+    return c;
+  }
+
+  void install(Reflect r) throws Exception {
+    if (r.plan.containsKey("originSetter")) {
+      Field name = r.field("originName");
+      mod.hookSafe(
+          r.method("originSetter"),
+          call -> {
+            Object target = call.receiver(), origin = call.arg(0);
+            Object result = call.proceed();
+            String value = origin == null ? null : Reflect.string(name.get(origin));
+            main.post(() -> candidate(target).origin = value);
+            return result;
+          });
+    }
+    mod.hookSafe(
+        r.method("bind"),
+        call -> {
+          Object target = call.arg(2), view = call.arg(0);
+          Object result = call.proceed();
+          if (view instanceof View && target != null)
+            main.post(
+                () -> {
+                  candidate(target).view = new WeakReference<>((View) view);
+                  queueScan();
+                });
+          return result;
+        });
+    for (Method getter : new Method[] {params, playing})
+      mod.hookSafe(
+          getter,
+          call -> {
+            Object target = call.receiver(), result = call.proceed();
+            if (!Boolean.TRUE.equals(reading.get()) && !candidates.containsKey(target))
+              main.post(
+                  () -> {
+                    candidate(target);
+                    queueScan();
+                  });
+            return result;
+          });
+    mod.hookSafe(
+        play,
+        call -> {
+          Object target = call.receiver(), result = call.proceed();
+          main.post(
+              () -> {
+                candidate(target).lastPlay = SystemClock.elapsedRealtime();
+                if (target == player) userPaused = false;
+                queueScan();
+              });
+          return result;
+        });
+    mod.hookSafe(
+        pause,
+        call -> {
+          Object target = call.receiver();
+          String cause = ((Enum<?>) call.arg(0)).name();
+          if (ready
+              && target == player
+              && !userPaused
+              && !Boolean.TRUE.equals(reading.get())
+              && (background || SystemClock.elapsedRealtime() < leavingUntil)
+              && lifecyclePause(cause)
+              && Objects.equals(id, identity(target))) return null;
+          Object result = call.proceed();
+          main.post(
+              () -> {
+                if (target == player
+                    && (cause.equals("BY_USER") || cause.equals("BY_MANUAL_CLICK_PAUSE"))) {
+                  userPaused = true;
+                  transition();
+                }
+                queueScan();
+              });
+          return result;
+        });
+    mod.hookSafe(
+        r.method("release"),
+        call -> {
+          Object target = call.receiver(), result = call.proceed();
+          main.post(
+              () -> {
+                candidates.remove(target);
+                if (target == player) select(null, null);
+                queueScan();
+              });
+          return result;
+        });
+    mod.hookSafe(
+        Instrumentation.class.getDeclaredMethod("callActivityOnUserLeaving", Activity.class),
+        call -> {
+          if (ready && isPlaying()) leavingUntil = SystemClock.elapsedRealtime() + 1500;
+          return call.proceed();
+        });
+    mod.hookSafe(
+        Instrumentation.class.getDeclaredMethod("callActivityOnPause", Activity.class),
+        call -> {
+          PowerManager power = context.getSystemService(PowerManager.class);
+          if (ready && power != null && !power.isInteractive()) setBackground(true);
+          return call.proceed();
+        });
+    callbacks =
+        new Application.ActivityLifecycleCallbacks() {
+          public void onActivityCreated(Activity a, Bundle b) {}
+
+          public void onActivityStarted(Activity a) {
+            started.add(a);
+            foreground();
+          }
+
+          public void onActivityResumed(Activity a) {
+            started.add(a);
+            foreground();
+          }
+
+          public void onActivityPaused(Activity a) {}
+
+          public void onActivityStopped(Activity a) {
+            started.remove(a);
+            if (started.isEmpty() && !a.isChangingConfigurations())
+              main.postDelayed(confirmLeave, 120);
+          }
+
+          public void onActivityDestroyed(Activity a) {
+            started.remove(a);
+          }
+
+          public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+        };
+    ((Application) context).registerActivityLifecycleCallbacks(callbacks);
+    noisy =
+        new BroadcastReceiver() {
+          public void onReceive(Context c, Intent i) {
+            if (ready && isPlaying()) control(false);
+          }
+        };
+    IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    if (Build.VERSION.SDK_INT >= 33)
+      context.registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED);
+    else context.registerReceiver(noisy, filter);
+  }
+
+  static boolean lifecyclePause(String name) {
+    switch (name) {
+      case "BY_ANDROID":
+      case "BY_NEWSFEED_ONPAUSE":
+      case "BY_SHORT_FORM_VIDEO_ONPAUSE":
+      case "BY_VIDEO_HOME_PAUSE":
+      case "BY_SURFACE_ON_STOP":
+      case "BY_PLAYER_ACTIVITY_MANAGER":
+      case "BY_BACKGROUND_PLAY":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  final Runnable confirmLeave =
+      () -> {
+        if (ready && started.isEmpty()) setBackground(true);
+      };
+
+  void foreground() {
+    main.removeCallbacks(confirmLeave);
+    leavingUntil = 0;
+    setBackground(false);
+  }
+
+  void setBackground(boolean value) {
+    if (value != background) {
+      background = value;
+      transition();
+    }
+  }
+
+  void transition() {
+    if (saver != null) saver.transition();
+    if (quality != null) quality.transition();
+  }
+
+  void queueScan() {
+    if (ready && !scanQueued) {
+      scanQueued = true;
+      main.post(
+          () -> {
+            scanQueued = false;
+            if (ready) scan();
+          });
+    }
+  }
+
+  void scan() {
+    Object best = null;
+    String bestId = null;
+    long bestArea = -1, newest = -1;
+    Rect bounds = new Rect();
+    for (Map.Entry<Object, Candidate> entry : new ArrayList<>(candidates.entrySet())) {
+      Object target = entry.getKey();
+      Candidate c = entry.getValue();
+      if (target == null || !Boolean.TRUE.equals(invoke(playing, target))) continue;
+      String media = identity(target);
+      if (media == null || media.isEmpty()) continue;
+      View view = c.view == null ? null : c.view.get();
+      long area = 0;
+      if (!background && view != null && view.isShown() && view.getGlobalVisibleRect(bounds))
+        area = (long) bounds.width() * bounds.height();
+      if (best == null
+          || area > bestArea
+          || (area == bestArea
+              && (c.lastPlay > newest || (c.lastPlay == newest && player == target)))) {
+        best = target;
+        bestId = media;
+        bestArea = area;
+        newest = c.lastPlay;
+      }
+    }
+    if (best != null) {
+      select(best, bestId);
+      missingSince = 0;
+    } else if (player != null) {
+      String current = identity(player);
+      Candidate c = candidates.get(player);
+      View view = c == null || c.view == null ? null : c.view.get();
+      if (id.equals(current) && (userPaused || background || view != null && view.isShown()))
+        missingSince = 0;
+      else if (missingSince == 0) missingSince = SystemClock.elapsedRealtime();
+      else if (SystemClock.elapsedRealtime() - missingSince > 2000) select(null, null);
+    }
+    if (player != null && syncIdentity()) {
+      if (metadata != null) metadata.refresh(player, id);
+      if (bridge != null) {
+        bridge.ensure();
+        publish();
+      }
+    }
+  }
+
+  final Runnable endHandoff =
+      () -> {
+        if (player == null && bridge != null) bridge.stop();
+      };
+
+  void select(Object target, String media) {
+    if (player == target && Objects.equals(id, media)) return;
+    id = media;
+    player = target;
+    userPaused = false;
+    missingSince = 0;
+    transition();
+    main.removeCallbacks(endHandoff);
+    if (player == null && bridge != null) {
+      bridge.handoff();
+      main.postDelayed(endHandoff, 1200);
+    }
+  }
+
+  final Runnable monitor =
+      new Runnable() {
+        public void run() {
+          if (!ready) return;
+          try {
+            scan();
+            if (saver != null) saver.refresh();
+            if (quality != null) quality.refresh();
+          } catch (RuntimeException e) {
+            mod.failureOnce("monitor", FacebookModule.reason(e));
+          } finally {
+            if (ready) main.postDelayed(this, background ? 1000 : 500);
+          }
+        }
+      };
+
+  void startMonitoring() {
+    main.post(monitor);
+  }
+
+  void rollback() {
+    ready = false;
+    main.removeCallbacks(monitor);
+    main.removeCallbacks(endHandoff);
+    main.removeCallbacks(confirmLeave);
+    if (callbacks != null) ((Application) context).unregisterActivityLifecycleCallbacks(callbacks);
+    if (noisy != null)
+      try {
+        context.unregisterReceiver(noisy);
+      } catch (IllegalArgumentException ignored) {
+      }
+    if (bridge != null) bridge.stop();
+  }
+
+  Object invoke(Method method, Object target, Object... args) {
+    if (method == null || target == null) return null;
+    Boolean prior = reading.get();
+    reading.set(true);
+    try {
+      return method.invoke(target, args);
+    } catch (ReflectiveOperationException | RuntimeException ignored) {
+      return null;
+    } finally {
+      if (prior == null) reading.remove();
+      else reading.set(prior);
+    }
+  }
+
+  String identity(Object p) {
+    Object value = invoke(params, p);
+    try {
+      return value == null ? null : Reflect.string(videoId.get(value));
+    } catch (IllegalAccessException e) {
+      return null;
+    }
+  }
+
+  boolean syncIdentity() {
+    return id != null && id.equals(identity(player));
+  }
+
+  boolean isPlaying() {
+    return Boolean.TRUE.equals(invoke(playing, player));
+  }
+
+  void control(boolean start) {
+    if (!syncIdentity()) return;
+    userPaused = !start;
+    invoke(start ? play : pause, player, reason);
+    transition();
+    publish();
+  }
+
+  void seekTo(long target) {
+    long duration = duration();
+    if (seek != null && syncIdentity() && duration > 0) {
+      invoke(
+          seek,
+          player,
+          reason,
+          (int) Math.max(0, Math.min(Math.min(duration, Integer.MAX_VALUE), target)));
+      publish();
+    }
+  }
+
+  void skipNext() {
+    next.move(true);
+  }
+
+  void skipPrevious() {
+    next.move(false);
+  }
+
+  long position() {
+    Object n = invoke(position, player);
+    return n instanceof Number ? ((Number) n).longValue() : 0;
+  }
+
+  float speed() {
+    Object n = invoke(speed, player);
+    return n instanceof Number ? ((Number) n).floatValue() : 1f;
+  }
+
+  long duration() {
+    Object value = invoke(params, player);
+    try {
+      return value == null ? 0 : durationField.getInt(value);
+    } catch (IllegalAccessException e) {
+      return 0;
+    }
+  }
+
+  Activity activityOf(View v) {
+    Context c = v == null ? null : v.getContext();
+    while (c instanceof ContextWrapper) {
+      if (c instanceof Activity) return (Activity) c;
+      Context base = ((ContextWrapper) c).getBaseContext();
+      if (c == base) break;
+      c = base;
+    }
+    return null;
+  }
+
+  void publish() {
+    if (bridge != null) bridge.update();
+  }
+}

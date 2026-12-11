@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+: "${KEYSTORE_PATH:?Set KEYSTORE_PATH to the signing JKS}"
+: "${KEYSTORE_ALIAS:?}" "${KEYSTORE_PASSWORD:?}" "${KEYSTORE_ENTRY_PASSWORD:?}"
+
+tools="${BUILD_TOOLS_DIR:-${ANDROID_HOME}/build-tools/35.0.0}"
+platform="${ANDROID_JAR:-${ANDROID_HOME}/platforms/android-35/android.jar}"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/classes" "$work/dex" build
+api="$work/api.aar"
+curl -fsSL --retry 3 -o "$api" https://repo.maven.apache.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar
+printf '%s  %s\n' 423484a6e1807e7a423c4b88fcd8176d104318259d91791877fed88fe91479d0 "$api" | sha256sum -c -
+unzip -p "$api" classes.jar > "$work/api.jar"
+mapfile -t sources < <(find java -name '*.java' | sort)
+java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -encoding UTF-8 \
+    -classpath "$platform:$work/api.jar" -d "$work/classes" "${sources[@]}"
+(cd "$work/classes" && zip -q -r "$work/classes.jar" .)
+java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 30 \
+    --lib "$platform" --classpath "$work/api.jar" --output "$work/dex" "$work/classes.jar"
+"$tools/aapt2" link -o "$work/unsigned.apk" --manifest AndroidManifest.xml -I "$platform" -A assets
+(cd "$work/dex" && zip -q "$work/unsigned.apk" classes*.dex)
+zip -q -r "$work/unsigned.apk" META-INF/xposed
+"$tools/zipalign" -f 4 "$work/unsigned.apk" "$work/aligned.apk"
+"$tools/apksigner" sign --ks "$KEYSTORE_PATH" --ks-type JKS --ks-key-alias "$KEYSTORE_ALIAS" \
+    --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_ENTRY_PASSWORD \
+    --v4-signing-enabled false --out "$work/signed.apk" "$work/aligned.apk"
+"$tools/apksigner" verify --verbose --print-certs "$work/signed.apk"
+"$tools/zipalign" -c 4 "$work/signed.apk"
+unzip -tq "$work/signed.apk"
+"$tools/aapt2" dump badging "$work/signed.apk" > "$work/badging"
+grep -F "package: name='com.nguoiquanli.fbbg' versionCode='2147483647'" "$work/badging"
+for entry in classes.dex assets/facebook589.properties META-INF/xposed/{java_init.list,scope.list,module.prop}; do
+    unzip -p "$work/signed.apk" "$entry" > "$work/check"
+    test -s "$work/check"
+done
+mv "$work/signed.apk" build/com.nguoiquanli.fbbg.apk
+sha256sum build/com.nguoiquanli.fbbg.apk
