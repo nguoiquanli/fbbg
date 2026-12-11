@@ -43,6 +43,11 @@ final class ReelNext {
     return null;
   }
 
+  boolean previousAvailable() {
+    ViewGroup current = pager();
+    return current != null && current.isAttachedToWindow() && current.canScrollVertically(-1);
+  }
+
   boolean available() {
     ViewGroup current = pager();
     return current != null
@@ -56,14 +61,16 @@ final class ReelNext {
   private Constructor<?> resumeSurface;
   private volatile ViewGroup pendingPager;
   private int direction;
-  private boolean scrolled;
-  private boolean returning;
+  private volatile boolean scrolled;
+  private volatile boolean returning;
+  private volatile WeakReference<Object> retired = new WeakReference<>(null);
+  private volatile String retiredId;
+  private boolean outgoingPaused;
   private long returnStartedAt;
   private long pageLayoutAt;
   private Object requestedPlayer;
-  private String requestedId;
-  private String previousId;
-  private Object previousPlayer;
+  private volatile String previousId;
+  private volatile Object previousPlayer;
   private boolean continuePlaying;
   private long startedAt;
 
@@ -133,10 +140,31 @@ final class ReelNext {
     return pendingPager != null;
   }
 
+  boolean blocksOldPlay(Object player) {
+    if (!playback.background) return false;
+    if (pending()
+        && scrolled
+        && !returning
+        && player == previousPlayer
+        && Objects.equals(previousId, playback.identity(player))) return true;
+    return !pending()
+        && player == retired.get()
+        && Objects.equals(retiredId, playback.identity(player));
+  }
+
+  private boolean stopOutgoing(Object target) {
+    Object old = previousPlayer;
+    if (old == null || old == target || !Objects.equals(previousId, playback.identity(old)))
+      return true;
+    if (!Boolean.TRUE.equals(playback.invoke(playback.playing, old))) return true;
+    playback.invoke(playback.pause, old, playback.reason);
+    outgoingPaused = true;
+    return !Boolean.TRUE.equals(playback.invoke(playback.playing, old));
+  }
+
   void cancel() {
     pendingPager = null;
     requestedPlayer = null;
-    requestedId = null;
     previousPlayer = null;
     previousId = null;
   }
@@ -149,7 +177,7 @@ final class ReelNext {
       finishTimeout();
       return;
     }
-    if (!returning && elapsed >= (scrolled ? 5000 : 8000)) {
+    if (!returning && elapsed >= (scrolled ? (direction < 0 ? 1700 : 5000) : 3500)) {
       playback.mod.trace(
           "Reels handoff timed out, scrolled="
               + scrolled
@@ -159,7 +187,6 @@ final class ReelNext {
         returning = true;
         returnStartedAt = SystemClock.elapsedRealtime();
         requestedPlayer = null;
-        requestedId = null;
         pendingPager.scrollBy(0, -direction * pendingPager.getHeight());
         playback.mod.trace("Reels returning to previous page");
       } else {
@@ -176,41 +203,62 @@ final class ReelNext {
     if (!scrolled) {
       if (!pager.canScrollVertically(direction)) return;
       scrolled = true;
+      if (!stopOutgoing(null)) {
+        scrolled = false;
+        return;
+      }
+      if (playback.bridge != null) playback.bridge.handoff();
       pager.scrollBy(0, direction * pager.getHeight());
       return;
     }
+    Object target = null;
+    String id = null;
+    boolean playing = false;
+    long latest = Long.MIN_VALUE;
     for (Map.Entry<Object, Playback.Candidate> entry :
         new ArrayList<>(playback.candidates.entrySet())) {
       View page = pageIn(entry.getValue(), pager);
-      int center = pendingPager.getHeight() / 2;
+      int center = pager.getHeight() / 2;
       if (page == null || page.getTop() > center || page.getBottom() <= center) continue;
-      Object target = entry.getKey();
-      String id = playback.identity(target);
-      if (id == null || id.equals(previousId) != returning) continue;
-      boolean playing = Boolean.TRUE.equals(playback.invoke(playback.playing, target));
-      if (!playing && continuePlaying) {
-        if (elapsed >= 650 && (target != requestedPlayer || !id.equals(requestedId))) {
-          requestedPlayer = target;
-          requestedId = id;
-          playback.invoke(playback.play, target, playback.reason);
-          playback.mod.trace("Requested playback on the newly centered Reels page");
-        }
-        continue;
+      Object candidate = entry.getKey();
+      String candidateId = playback.identity(candidate);
+      if (candidateId == null || candidateId.equals(previousId) != returning) continue;
+      boolean candidatePlaying = Boolean.TRUE.equals(playback.invoke(playback.playing, candidate));
+      if (candidatePlaying || (requestedPlayer == null && entry.getValue().lastPlay > latest)) {
+        target = candidate;
+        id = candidateId;
+        playing = candidatePlaying;
+        latest = entry.getValue().lastPlay;
       }
-      playback.select(target, id);
-      if (!playing) playback.userPaused = true;
-      playback.mod.trace(
-          returning ? "Previous Reel restored" : "Reels handoff completed in " + elapsed + " ms");
-      cancel();
-      playback.publish();
+      if (playing) break;
+    }
+    if (target == null || (!returning && !stopOutgoing(target))) return;
+    if (!playing && continuePlaying) {
+      if (requestedPlayer == null && (returning || direction < 0 || elapsed >= 300)) {
+        requestedPlayer = target;
+        playback.invoke(playback.play, target, playback.reason);
+        playback.mod.trace("Requested playback on the newly centered Reels page");
+      }
       return;
     }
+    if (!returning && target != previousPlayer) {
+      retiredId = previousId;
+      retired = new WeakReference<>(previousPlayer);
+    }
+    playback.select(target, id);
+    if (!playing) playback.userPaused = true;
+    playback.mod.trace(
+        returning ? "Previous Reel restored" : "Reels handoff completed in " + elapsed + " ms");
+    cancel();
+    playback.publish();
   }
 
   void finishTimeout() {
     boolean oldStillBound =
         playback.candidates.containsKey(previousPlayer) && playback.syncIdentity();
+    boolean resume = oldStillBound && outgoingPaused && continuePlaying && !playback.userPaused;
     cancel();
+    if (resume) playback.invoke(playback.play, playback.player, playback.reason);
     if (oldStillBound) playback.publish();
     else playback.select(null, null);
     playback.queueScan();
@@ -241,6 +289,10 @@ final class ReelNext {
       playback.mod.trace("Reels pager unavailable");
       return;
     }
+    if (!forward && !pager.canScrollVertically(-1)) {
+      playback.mod.trace("Previous Reel unavailable at the start of the list");
+      return;
+    }
     try {
       if (playback.background) {
         pendingPager = pager;
@@ -252,9 +304,11 @@ final class ReelNext {
         scrolled = false;
         returning = false;
         pageLayoutAt = -240;
-        resumePager(pager);
-        if (playback.bridge != null) playback.bridge.handoff();
-        playback.queueScan();
+        retired = new WeakReference<>(null);
+        outgoingPaused = false;
+        if (forward) resumePager(pager);
+        checkHandoff();
+        if (pending()) playback.queueScan();
         return;
       }
       int direction = forward ? 1 : -1;

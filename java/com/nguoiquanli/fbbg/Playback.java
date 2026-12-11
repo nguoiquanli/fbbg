@@ -138,7 +138,12 @@ final class Playback {
     mod.hookSafe(
         play,
         call -> {
-          Object target = call.receiver(), result = call.proceed();
+          Object target = call.receiver();
+          if (ready && next.blocksOldPlay(target)) {
+            mod.trace("Ignored autoplay from the outgoing Reel");
+            return null;
+          }
+          Object result = call.proceed();
           main.post(
               () -> {
                 candidate(target).lastPlay = SystemClock.elapsedRealtime();
@@ -169,8 +174,10 @@ final class Playback {
               target == departingPlayer && SystemClock.elapsedRealtime() < leavingUntil;
           if (target == player && !background && gesture.isCurrent(target)) {
             gesture.recordPause(cause, target);
+            if (gesture.keepPlaying(cause)) return null;
           }
           Object result = call.proceed();
+          if (Boolean.TRUE.equals(reading.get())) return result;
           main.post(
               () -> {
                 if (departed

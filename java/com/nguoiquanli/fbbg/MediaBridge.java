@@ -284,8 +284,9 @@ final class MediaBridge {
       state.addCustomAction("fbbg.back", "−10 giây", rewindIcon);
       state.addCustomAction("fbbg.forward", "+10 giây", forwardIcon);
     }
-    if (playback.next.available()) {
+    if (playback.next.previousAvailable())
       state.addCustomAction("fbbg.previous", "Video trước", android.R.drawable.ic_media_previous);
+    if (playback.next.available()) {
       state.addCustomAction("fbbg.skip", "Video kế tiếp", android.R.drawable.ic_media_next);
     }
     session.setPlaybackState(
@@ -351,7 +352,14 @@ final class MediaBridge {
             .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, picture);
       session.setMetadata(b.build());
     }
-    String notificationKey = lastMetadata + "|" + playing + "|" + playback.next.available();
+    String notificationKey =
+        lastMetadata
+            + "|"
+            + playing
+            + "|"
+            + playback.next.available()
+            + "|"
+            + playback.next.previousAvailable();
     if (service != null && !notificationKey.equals(lastNotification)) {
       lastNotification = notificationKey;
       ((NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE))
@@ -378,7 +386,8 @@ final class MediaBridge {
     b.setColor(0xff1877f2).setColorized(true);
     if (session != null) {
       boolean hasNavigation = playback.next.available();
-      if (hasNavigation)
+      boolean hasPrevious = playback.next.previousAvailable();
+      if (hasPrevious)
         b.addAction(
             new Notification.Action.Builder(
                     android.R.drawable.ic_media_previous, "Video trước", command("previous", 6))
@@ -407,8 +416,10 @@ final class MediaBridge {
               .setMediaSession(session.getSessionToken())
               .setShowActionsInCompactView(
                   playback.seek != null
-                      ? (hasNavigation ? new int[] {1, 2, 3} : new int[] {0, 1, 2})
-                      : (hasNavigation ? new int[] {0, 1, 2} : new int[] {0})));
+                      ? (hasPrevious ? new int[] {1, 2, 3} : new int[] {0, 1, 2})
+                      : (hasPrevious
+                          ? new int[] {0, 1, 2}
+                          : hasNavigation ? new int[] {0, 1} : new int[] {0})));
       PendingIntent activity = session.getController().getSessionActivity();
       if (activity != null) b.setContentIntent(activity);
     }

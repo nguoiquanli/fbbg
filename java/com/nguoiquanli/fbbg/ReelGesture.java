@@ -17,6 +17,8 @@ final class ReelGesture {
   private float startX, startY;
   private int startTop;
   private boolean vertical;
+  private float dragDistance;
+  private long settleDeadline;
   private volatile boolean visibilityPause;
   private volatile boolean otherPause;
   private final Runnable settled = () -> settle();
@@ -45,6 +47,22 @@ final class ReelGesture {
     playback.mod.trace("Reels gesture pause reason=" + reason);
   }
 
+  boolean keepPlaying(String reason) {
+    if (!reason.equals("BY_AUTOPLAY")
+        || Looper.myLooper() != Looper.getMainLooper()
+        || !vertical
+        || otherPause) return false;
+    ViewGroup list = pager == null ? null : pager.get();
+    View child = page == null ? null : page.get();
+    if (list == null
+        || child == null
+        || !child.isShown()
+        || dragDistance >= list.getHeight() * 0.18f
+        || Math.abs(child.getTop() - startTop) >= list.getHeight() * 0.18f) return false;
+    playback.mod.trace("Kept current Reel playing during small drag");
+    return true;
+  }
+
   void onTouch(MotionEvent e) {
     if (Looper.myLooper() != Looper.getMainLooper() || playback.background) return;
     switch (e.getActionMasked()) {
@@ -66,14 +84,17 @@ final class ReelGesture {
       case MotionEvent.ACTION_MOVE:
         if (target == null) return;
         float dy = Math.abs(e.getY() - startY);
+        dragDistance = Math.max(dragDistance, dy);
         vertical |=
             dy > ViewConfiguration.get(playback.context).getScaledTouchSlop()
                 && dy > Math.abs(e.getX() - startX);
         break;
       case MotionEvent.ACTION_UP:
       case MotionEvent.ACTION_CANCEL:
-        if (vertical && target != null) playback.main.postDelayed(settled, 650);
-        else clear();
+        if (vertical && target != null) {
+          settleDeadline = android.os.SystemClock.elapsedRealtime() + 1500;
+          playback.main.postDelayed(settled, 300);
+        } else clear();
         break;
       case MotionEvent.ACTION_POINTER_DOWN:
         clear();
@@ -87,40 +108,47 @@ final class ReelGesture {
     visibilityPause = false;
     otherPause = false;
     vertical = false;
+    dragDistance = 0;
   }
 
   private void settle() {
     Object old = target;
+    if (old == null
+        || playback.background
+        || playback.userPaused
+        || otherPause
+        || !visibilityPause) {
+      clear();
+      return;
+    }
     ViewGroup list = pager == null ? null : pager.get();
-    View child = page == null ? null : page.get();
-    long duration = playback.duration();
-    boolean nearEnd = duration > 0 && playback.position() >= duration - 350;
-    boolean samePage =
-        list != null
-            && list.isShown()
-            && child != null
-            && ReelNext.pageIn(playback.candidates.get(old), list) == child
-            && Math.abs(startTop - child.getTop()) <= 8
-            && child.getTop() <= list.getHeight() / 2
-            && child.getBottom() > list.getHeight() / 2;
+    Object candidate = null;
+    if (list != null && list.isShown()) {
+      for (Object player : playback.candidates.keySet()) {
+        View child = ReelNext.pageIn(playback.candidates.get(player), list);
+        if (child == null
+            || Math.abs(startTop - child.getTop()) > 16
+            || child.getTop() > list.getHeight() / 2
+            || child.getBottom() <= list.getHeight() / 2) continue;
+        boolean playing = Boolean.TRUE.equals(playback.invoke(playback.playing, player));
+        if (playing) {
+          clear();
+          return;
+        }
+        if (id.equals(playback.identity(player))) candidate = player;
+      }
+    }
+    if (candidate == null && android.os.SystemClock.elapsedRealtime() < settleDeadline) {
+      playback.main.postDelayed(settled, 180);
+      return;
+    }
     boolean canResume =
-        visibilityPause
-            && !otherPause
-            && !playback.background
-            && !playback.userPaused
-            && old != null
-            && old == playback.player
-            && id.equals(playback.id)
-            && playback.syncIdentity()
-            && !playback.isPlaying()
-            && samePage
-            && !nearEnd;
-    if (old != null && old == playback.player && !playback.isPlaying())
-      playback.mod.trace(
-          "Reels drag ended paused, visibility pause="
-              + visibilityPause
-              + ", same page="
-              + samePage);
+        candidate != null
+            && (candidate != old
+                || playback.duration() <= 0
+                || playback.position() < playback.duration() - 350);
+    playback.mod.trace("Reels drag settled, matching paused player=" + (candidate != null));
+    old = candidate;
     clear();
     if (canResume) {
       playback.invoke(playback.play, old, playback.reason);
