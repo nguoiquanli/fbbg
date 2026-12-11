@@ -10,7 +10,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/classes" "$work/dex" build
 api="$work/api.aar"
-curl -fsSL --retry 3 -o "$api" https://repo.maven.apache.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar
+api_path=io/github/libxposed/api/102.0.0/api-102.0.0.aar
+if ! curl -fsSL --retry 2 --max-time 45 -o "$api" "https://repo.maven.apache.org/maven2/$api_path"; then
+    curl -fsSL --retry 2 --max-time 45 -o "$api" "https://maven-central.storage-download.googleapis.com/maven2/$api_path"
+fi
 printf '%s  %s\n' 423484a6e1807e7a423c4b88fcd8176d104318259d91791877fed88fe91479d0 "$api" | sha256sum -c -
 unzip -p "$api" classes.jar > "$work/api.jar"
 mapfile -t sources < <(find java -name '*.java' | sort)
