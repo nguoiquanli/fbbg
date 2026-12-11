@@ -22,7 +22,17 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Install Android SDK components
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/platform-35_r02.zip -o "$RUNNER_TEMP/platform.zip"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/build-tools_r35_linux.zip -o "$RUNNER_TEMP/build-tools.zip"
+          unzip -q "$RUNNER_TEMP/platform.zip" -d "$sdk"
+          unzip -q "$RUNNER_TEMP/build-tools.zip" -d "$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$sdk/android-35/android.jar" >> "$GITHUB_ENV"
+          echo "BUILD_TOOLS_DIR=$sdk/android-15" >> "$GITHUB_ENV"
       - name: Build and verify the signed module
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
