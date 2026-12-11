@@ -46,3 +46,7 @@ Các bước sau cần thiết bị Android có LSPosed để xác nhận hành 
 | Bấm Home, khóa màn hình rồi mở lại với Auto và với mức thủ công | Kiểm tra âm thanh nền, Data Saver, chuyển chất lượng và khôi phục lựa chọn |
 | Nhấn tua từ thông báo và màn hình khóa | Cả hai nút di chuyển 10 giây, dừng ở giới hạn video |
 | Tạm dừng bằng tay hoặc rút tai nghe | Video giữ trạng thái tạm dừng qua các lần đổi giao diện |
+
+### Nhật ký mỗi lần chạy
+
+Module tự tạo một tệp `fbbg-<ngày-giờ>-<PID>.txt` trong `/sdcard/Download/fbbg` khi gắn vào tiến trình chính của Facebook. Tệp ghi thời điểm gắn hook, chuyển nền, đổi player, nhận nút trước/sau, điều kiện chuyển trang, thay đổi MediaSession và lỗi của module. Nếu Android buộc dừng tiến trình, những dòng đã ghi vẫn nằm trong tệp. Tiến trình mới tạo tệp mới và ghi lý do lần thoát trước nếu Android cung cấp.

@@ -88,11 +88,19 @@ public final class FacebookModule extends XposedModule {
         currentToast.show();
       };
 
+  private volatile RunLog runLog;
+
+  void trace(String message) {
+    android.util.Log.i(TAG, message);
+    RunLog current = runLog;
+    if (current != null) current.write(message);
+  }
+
   void failureOnce(String key, String message) {
     if (reported.add(key))
       main.post(
           () -> {
-            android.util.Log.w(TAG, message);
+            trace("Error: " + key + " (" + message.split(":", 2)[0] + ")");
             failures.add(message);
             main.removeCallbacks(showFailures);
             main.postDelayed(showFailures, 100);
@@ -156,6 +164,8 @@ public final class FacebookModule extends XposedModule {
   }
 
   void resolve(ApplicationInfo info) {
+    runLog = new RunLog(app);
+    trace("Module 2.2 attached to " + info.processName);
     new Thread(
             () -> {
               try {
@@ -165,8 +175,7 @@ public final class FacebookModule extends XposedModule {
                   for (android.app.ApplicationExitInfo exit :
                       manager.getHistoricalProcessExitReasons(packageName, 0, 8)) {
                     if (!info.processName.equals(exit.getProcessName())) continue;
-                    android.util.Log.i(
-                        TAG,
+                    trace(
                         "Previous process exit reason="
                             + exit.getReason()
                             + " timestamp="
@@ -265,6 +274,8 @@ public final class FacebookModule extends XposedModule {
       Reflect r = new Reflect(loader, plan);
       playback = new Playback(this, r, app);
       playback.install(r);
+      if ("resolved".equals(plan.getProperty("reelsSurface.status")))
+        optional("reels_surface", () -> playback.next.installSurface(r));
       optional("notification", () -> playback.bridge = new MediaBridge(this, playback, r));
 
       if ("resolved".equals(plan.getProperty("metadata.status")))
@@ -276,6 +287,7 @@ public final class FacebookModule extends XposedModule {
       for (String role : Arrays.asList("origin", "metadata", "quality", "saver", "controls"))
         if (!"resolved".equals(plan.getProperty(role + ".status")))
           failureOnce(role, role + ": " + plan.getProperty(role + ".status", "unresolved"));
+      trace("Hooks ready, Reels surface " + plan.getProperty("reelsSurface.status", "unresolved"));
       playback.ready = true;
       playback.startMonitoring();
 

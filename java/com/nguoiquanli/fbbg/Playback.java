@@ -183,7 +183,14 @@ final class Playback {
           main.post(
               () -> {
                 candidates.remove(target);
-                if (target == player) select(null, null);
+                if (target == player) {
+                  mod.trace(
+                      "Active player released, background="
+                          + background
+                          + ", skip pending="
+                          + next.pending());
+                  if (!next.pending()) select(null, null);
+                }
                 queueScan();
               });
           return result;
@@ -297,6 +304,7 @@ final class Playback {
   void setBackground(boolean value) {
     if (value != background) {
       background = value;
+      mod.trace("Background=" + value);
       transition();
       if (value) main.postDelayed(this::resumeDeparture, 200);
     }
@@ -320,6 +328,10 @@ final class Playback {
   }
 
   void scan() {
+    if (next.pending()) {
+      next.checkHandoff();
+      return;
+    }
     Object best = null;
     String bestId = null;
     long bestArea = -1, newest = -1;
@@ -372,11 +384,13 @@ final class Playback {
 
   final Runnable endHandoff =
       () -> {
-        if (player == null && bridge != null) bridge.stop();
+        if (player == null && bridge != null && !next.pending()) bridge.stop();
       };
 
   void select(Object target, String media) {
     if (player == target && Objects.equals(id, media)) return;
+    mod.trace(
+        target == null ? "Cleared active player" : "Selected player, background=" + background);
     id = media;
     player = target;
     userPaused = false;
@@ -456,7 +470,9 @@ final class Playback {
 
   void control(boolean start) {
     if (!syncIdentity()) return;
+    next.cancel();
     userPaused = !start;
+    mod.trace(start ? "Media control play" : "Media control pause");
     invoke(start ? play : pause, player, reason);
     transition();
     publish();

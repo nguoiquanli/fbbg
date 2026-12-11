@@ -116,7 +116,8 @@ final class MediaBridge {
               }
             }
             try {
-              start();
+              if (command == null || session == null) start();
+              else update();
               if (playback.player == null && command == null) main.post(playback.endHandoff);
               return Service.START_NOT_STICKY;
             } catch (Exception e) {
@@ -130,6 +131,7 @@ final class MediaBridge {
             }
           }
           if (intent != null && action.equals(intent.getAction())) return Service.START_NOT_STICKY;
+          mod.trace("Native service took ownership");
           dispose(true);
           nativeOwner = true;
           requested = false;
@@ -142,6 +144,7 @@ final class MediaBridge {
         c -> {
           if (serviceClass.isInstance(c.receiver())) {
             boolean owned = service == c.receiver();
+            mod.trace("Media service destroyed, owned=" + owned);
             dispose(false);
             requested = false;
             nativeOwner = false;
@@ -280,7 +283,7 @@ final class MediaBridge {
     }
     if (service == null || session == null) return;
     service.startForeground(NOTIFICATION, notification());
-    android.util.Log.i(FacebookModule.TAG, "media session started");
+    mod.trace("media session started");
     update();
   }
 
@@ -347,7 +350,7 @@ final class MediaBridge {
                 launch,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         sessionTarget = target;
-        android.util.Log.i(FacebookModule.TAG, "session target=viewer");
+        mod.trace("session target=viewer");
       }
     }
     boolean nativeCover =
@@ -476,7 +479,7 @@ final class MediaBridge {
 
   void stop() {
     Service old = service;
-    if (session != null) android.util.Log.i(FacebookModule.TAG, "media session stopped");
+    if (session != null) mod.trace("media session stopped");
     dispose(true);
     requested = false;
     if (old != null && !nativeOwner) old.stopSelf();
