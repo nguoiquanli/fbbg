@@ -23,7 +23,7 @@ printf '%s  %s\n' 423484a6e1807e7a423c4b88fcd8176d104318259d91791877fed88fe91479
 unzip -p "$api" classes.jar > "$work/api.jar"
 version=$(python3 -c 'from xml.etree import ElementTree as ET; print(ET.parse("AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
 cat > "$work/BuildConfig.java" <<EOF
-package com.nguoiquanli.fbbg;
+package cv.nguoiquanli.fbbg;
 
 final class BuildConfig {
     static final boolean DIAGNOSTICS = $diagnostics;
@@ -42,12 +42,13 @@ else
         --lib "$platform" --lib "$work/api.jar" --pg-conf release.pro \
         --output "$work/dex" "$work/classes.jar"
 fi
-if grep -aFq 'Lcom/nguoiquanli/fbbg/RunLog;' "$work/dex/classes.dex"; then
+if grep -aFq 'Lcv/nguoiquanli/fbbg/RunLog;' "$work/dex/classes.dex"; then
     test "$diagnostics" == true
 else
     test "$diagnostics" == false
 fi
-"$tools/aapt2" link -o "$work/unsigned.apk" --manifest AndroidManifest.xml -I "$platform" -A assets
+"$tools/aapt2" compile --dir res -o "$work/resources.zip"
+"$tools/aapt2" link -o "$work/unsigned.apk" --manifest AndroidManifest.xml -I "$platform" -A assets "$work/resources.zip"
 (cd "$work/dex" && zip -q "$work/unsigned.apk" classes*.dex)
 zip -q -r "$work/unsigned.apk" META-INF/xposed
 "$tools/zipalign" -f 4 "$work/unsigned.apk" "$work/aligned.apk"
@@ -58,8 +59,9 @@ zip -q -r "$work/unsigned.apk" META-INF/xposed
 "$tools/zipalign" -c 4 "$work/signed.apk"
 unzip -tq "$work/signed.apk"
 "$tools/aapt2" dump badging "$work/signed.apk" > "$work/badging"
-grep -F "package: name='com.nguoiquanli.fbbg' versionCode='2147483647'" "$work/badging"
-for entry in classes.dex assets/facebook589.properties assets/default-cover.png META-INF/xposed/{java_init.list,scope.list,module.prop}; do
+grep -F "application-icon-" "$work/badging"
+grep -F "package: name='cv.nguoiquanli.fbbg' versionCode='2147483647'" "$work/badging"
+for entry in classes.dex assets/facebook589.properties assets/default-cover.png res/drawable/app_icon.png META-INF/xposed/{java_init.list,scope.list,module.prop}; do
     unzip -p "$work/signed.apk" "$entry" > "$work/check"
     test -s "$work/check"
 done

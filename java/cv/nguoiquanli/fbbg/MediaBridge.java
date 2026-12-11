@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-package com.nguoiquanli.fbbg;
+package cv.nguoiquanli.fbbg;
 
 import android.app.*;
 import android.content.*;
@@ -17,7 +17,7 @@ import java.util.UUID;
 final class MediaBridge {
   static final String CHANNEL = "lsposed_fb_media_v1";
   static final int NOTIFICATION = 90431;
-  final String action = "com.nguoiquanli.fbbg." + UUID.randomUUID();
+  final String action = "cv.nguoiquanli.fbbg." + UUID.randomUUID();
   final FacebookModule mod;
   final Playback playback;
   final Context context;

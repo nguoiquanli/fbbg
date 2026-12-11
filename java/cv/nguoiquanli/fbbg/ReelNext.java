@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-package com.nguoiquanli.fbbg;
+package cv.nguoiquanli.fbbg;
 
 import android.os.SystemClock;
 import android.view.MotionEvent;

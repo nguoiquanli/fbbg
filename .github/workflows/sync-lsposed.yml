@@ -1,0 +1,78 @@
+name: Sync official APK to LSPosed
+on:
+  workflow_run:
+    workflows: [Build and release FBBg]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: sync-lsposed
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SOURCE_TOKEN: ${{ github.token }}
+      LSPOSED_RELEASE_TOKEN: ${{ secrets.LSPOSED_RELEASE_TOKEN }}
+      EXPECTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
+      TARGET_REPO: Xposed-Modules-Repo/cv.nguoiquanli.fbbg
+    steps:
+      - name: Verify and mirror official APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$LSPOSED_RELEASE_TOKEN" ]]; then
+            echo "::notice::Set LSPOSED_RELEASE_TOKEN to enable LSPosed publishing."
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 1; fi
+            exit 0
+          fi
+
+          export GH_TOKEN="$SOURCE_TOKEN"
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -er '.tag_name' <<< "$release")
+          [[ "$tag" =~ ^[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          body=$(jq -r '.body' <<< "$release")
+          read -r prefix commit < <(head -n 1 <<< "$body")
+          [[ "$prefix" == Commit && "$commit" =~ ^[a-f0-9]{40}$ ]]
+          if [[ -n "$EXPECTED_COMMIT" && "$commit" != "$EXPECTED_COMMIT" ]]; then
+            echo "A different commit is on the upstream release. Skipping this workflow run."
+            exit 0
+          fi
+
+          apk=FacebookBackgroundPlayback.apk
+          digest=$(jq -er --arg apk "$apk" '.assets[] | select(.name == $apk) | .digest' <<< "$release")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$apk" --dir "$work"
+          printf '%s  %s\n' "${digest#sha256:}" "$work/$apk" | sha256sum --check
+          [[ "$(unzip -p "$work/$apk" META-INF/xposed/java_init.list)" == cv.nguoiquanli.fbbg.FacebookModule ]]
+
+          export GH_TOKEN="$LSPOSED_RELEASE_TOKEN"
+          branch=$(gh api "repos/$TARGET_REPO" --jq '.default_branch')
+          if ! gh api "repos/$TARGET_REPO/branches/$branch" >/dev/null 2>&1; then
+            printf '# Facebook Background Playback\n\nPhát video Facebook và Reels trong nền. Android 11+ · LSPosed API 102.\n\n[Mã nguồn, hướng dẫn và APK debug](https://github.com/%s)\n' "$GITHUB_REPOSITORY" > "$work/README.md"
+            gh api --method PUT "repos/$TARGET_REPO/contents/README.md" \
+              -f message='Initialize module listing' \
+              -f content="$(base64 -w 0 "$work/README.md")"
+          fi
+
+          {
+            printf 'Mã nguồn và APK debug có tại [Release gốc](https://github.com/%s/releases/tag/%s).\n\n' "$GITHUB_REPOSITORY" "$tag"
+            printf 'Commit: %s\n\nSHA-256: `%s`\n' "$commit" "${digest#sha256:}"
+          } > "$work/notes.md"
+          title="Facebook Background Playback ${tag#*-}"
+          if target_release=$(gh api "repos/$TARGET_REPO/releases/tags/$tag" 2>/dev/null); then
+            published_digest=$(jq -r --arg apk "$apk" '.assets[] | select(.name == $apk) | .digest' <<< "$target_release")
+            if [[ "$published_digest" == "$digest" ]]; then exit 0; fi
+            gh release upload "$tag" "$work/$apk" --repo "$TARGET_REPO" --clobber
+            gh release edit "$tag" --repo "$TARGET_REPO" --title "$title" --notes-file "$work/notes.md"
+          else
+            gh release create "$tag" "$work/$apk" --repo "$TARGET_REPO" --target "$branch" --title "$title" --notes-file "$work/notes.md"
+          fi
