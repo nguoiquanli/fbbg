@@ -47,11 +47,20 @@ final class ReelNext {
   void move(boolean forward) {
     ViewGroup pager = pager();
     if (pager != null && pager.canScrollVertically(forward ? 1 : -1)) {
-      pager.performAccessibilityAction(
-          forward
-              ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-              : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
-          null);
+      boolean handled =
+          pager.performAccessibilityAction(
+              forward
+                  ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                  : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
+              null);
+      if (!handled)
+        try {
+          pager
+              .getClass()
+              .getMethod("smoothScrollBy", int.class, int.class)
+              .invoke(pager, 0, (forward ? 1 : -1) * pager.getHeight());
+        } catch (ReflectiveOperationException ignored) {
+        }
     }
   }
 }

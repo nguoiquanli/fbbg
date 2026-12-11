@@ -21,9 +21,9 @@ Workflow **Build and release FBBg** chạy khi push lên `main` hoặc chọn **
 | `KEYSTORE_PASSWORD` | Mật khẩu mở JKS |
 | `KEYSTORE_ENTRY_PASSWORD` | Mật khẩu private key |
 
-APK giữ nguyên `versionCode=2147483647`. Android yêu cầu đúng package và chứng chỉ cũ để cài đè. Workflow kiểm tra chữ ký, ZIP alignment, manifest và entry LSPosed trước khi tải APK lên Release có tag `com.nguoiquanli.fbbg`. Tên APK chứa SHA ngắn và số lượt build. Khi có bản mới, workflow cập nhật tag, SHA-256 và APK trong cùng Release. Không dùng Actions artifacts để lưu APK.
+APK giữ nguyên `versionCode=2147483647`. Android yêu cầu đúng package và chứng chỉ cũ để cài đè. Workflow kiểm tra chữ ký, ZIP alignment, manifest và entry LSPosed trước khi tải APK lên Release có tag `com.nguoiquanli.fbbg`. Tên Release gồm tên ứng dụng và phiên bản. APK đầu ra mang tên Facebook Background Playback.apk. Khi có bản mới, workflow cập nhật tag, SHA-256 và APK trong cùng Release. Không dùng Actions artifacts để lưu APK.
 
-Build cục bộ với JDK 21, Android SDK Platform 35, Build Tools 35.0.0, curl, zip và unzip. Đặt `ANDROID_HOME`, `KEYSTORE_PATH` (đường dẫn tuyệt đối tới JKS), `KEYSTORE_ALIAS`, `KEYSTORE_PASSWORD`, `KEYSTORE_ENTRY_PASSWORD` rồi chạy `bash build.sh`. APK nằm ở `build/com.nguoiquanli.fbbg.apk`.
+Build cục bộ với JDK 21, Android SDK Platform 35, Build Tools 35.0.0, curl, zip và unzip. Đặt `ANDROID_HOME`, `KEYSTORE_PATH` (đường dẫn tuyệt đối tới JKS), `KEYSTORE_ALIAS`, `KEYSTORE_PASSWORD`, `KEYSTORE_ENTRY_PASSWORD` rồi chạy `bash build.sh`. APK nằm ở `build/Facebook Background Playback.apk`.
 
 ## Kiểm tra
 

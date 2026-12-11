@@ -172,7 +172,7 @@ final class Metadata {
     if (model == null || !media.isInstance(model) || Boolean.TRUE.equals(reading.get())) return;
     try {
       String id = Reflect.string(text.invoke(model, 3355));
-      if (id != null && !id.isEmpty()) {
+      if (id != null && mod.playback != null && id.equals(mod.playback.id) && !complete(id)) {
         capture(model, id);
       }
     } catch (ReflectiveOperationException ignored) {

@@ -159,6 +159,22 @@ public final class FacebookModule extends XposedModule {
     new Thread(
             () -> {
               try {
+                try {
+                  android.app.ActivityManager manager =
+                      app.getSystemService(android.app.ActivityManager.class);
+                  for (android.app.ApplicationExitInfo exit :
+                      manager.getHistoricalProcessExitReasons(packageName, 0, 8)) {
+                    if (!info.processName.equals(exit.getProcessName())) continue;
+                    android.util.Log.i(
+                        TAG,
+                        "Previous process exit reason="
+                            + exit.getReason()
+                            + " timestamp="
+                            + exit.getTimestamp());
+                    break;
+                  }
+                } catch (RuntimeException ignored) {
+                }
                 Properties bundled = bundledPlan(info.sourceDir);
                 if (bundled != null) {
                   main.post(() -> install(bundled));

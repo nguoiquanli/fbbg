@@ -27,6 +27,22 @@ final class Playback {
   volatile String id;
   volatile boolean ready, background, userPaused;
   volatile long leavingUntil;
+  Object departingPlayer;
+  String departingId;
+  float departingRate;
+  boolean recoverPause;
+  boolean dispatchingLifecyclePause;
+  Method speedSetter;
+
+  void snapshotDeparture() {
+    if (!isPlaying() || userPaused) return;
+    departingPlayer = player;
+    departingId = id;
+    departingRate = speed();
+    recoverPause = false;
+    leavingUntil = SystemClock.elapsedRealtime() + 1500;
+  }
+
   long missingSince;
   boolean scanQueued;
   Metadata metadata;
@@ -75,6 +91,7 @@ final class Playback {
   }
 
   void install(Reflect r) throws Exception {
+    speedSetter = optional(r, "speedSetter");
     if (r.plan.containsKey("originSetter")) {
       Field name = r.field("originName");
       mod.hookSafe(
@@ -135,11 +152,21 @@ final class Playback {
               && !userPaused
               && !Boolean.TRUE.equals(reading.get())
               && (background || SystemClock.elapsedRealtime() < leavingUntil)
-              && lifecyclePause(cause)
+              && (lifecyclePause(cause)
+                  || (dispatchingLifecyclePause
+                      && cause.equals("BY_USER")
+                      && target == departingPlayer))
               && Objects.equals(id, identity(target))) return null;
+          boolean departed =
+              target == departingPlayer
+                  && (background || SystemClock.elapsedRealtime() < leavingUntil);
           Object result = call.proceed();
           main.post(
               () -> {
+                if (departed && (cause.equals("BY_AUTOPLAY") || lifecyclePause(cause))) {
+                  recoverPause = true;
+                  if (background) resumeDeparture();
+                }
                 if (target == player
                     && (cause.equals("BY_USER") || cause.equals("BY_MANUAL_CLICK_PAUSE"))) {
                   userPaused = true;
@@ -164,15 +191,23 @@ final class Playback {
     mod.hookSafe(
         Instrumentation.class.getDeclaredMethod("callActivityOnUserLeaving", Activity.class),
         call -> {
-          if (ready && isPlaying()) leavingUntil = SystemClock.elapsedRealtime() + 1500;
+          if (ready) snapshotDeparture();
           return call.proceed();
         });
     mod.hookSafe(
         Instrumentation.class.getDeclaredMethod("callActivityOnPause", Activity.class),
         call -> {
           PowerManager power = context.getSystemService(PowerManager.class);
-          if (ready && power != null && !power.isInteractive()) setBackground(true);
-          return call.proceed();
+          if (ready && power != null && !power.isInteractive()) {
+            snapshotDeparture();
+            setBackground(true);
+          }
+          dispatchingLifecyclePause = true;
+          try {
+            return call.proceed();
+          } finally {
+            dispatchingLifecyclePause = false;
+          }
         });
     callbacks =
         new Application.ActivityLifecycleCallbacks() {
@@ -235,7 +270,25 @@ final class Playback {
         if (ready && started.isEmpty()) setBackground(true);
       };
 
+  void resumeDeparture() {
+    if (!background
+        || userPaused
+        || player == null
+        || departingPlayer != player
+        || !Objects.equals(id, departingId)
+        || !syncIdentity()) return;
+    if (recoverPause && !isPlaying()) {
+      recoverPause = false;
+      invoke(play, player, reason);
+    }
+    if (departingRate > 1f && Math.abs(speed() - departingRate) > 0.05f)
+      invoke(speedSetter, player, departingRate);
+    if (isPlaying()) departingPlayer = null;
+  }
+
   void foreground() {
+    departingPlayer = null;
+    recoverPause = false;
     main.removeCallbacks(confirmLeave);
     leavingUntil = 0;
     setBackground(false);
@@ -245,6 +298,7 @@ final class Playback {
     if (value != background) {
       background = value;
       transition();
+      if (value) main.postDelayed(this::resumeDeparture, 200);
     }
   }
 
@@ -256,11 +310,12 @@ final class Playback {
   void queueScan() {
     if (ready && !scanQueued) {
       scanQueued = true;
-      main.post(
+      main.postDelayed(
           () -> {
             scanQueued = false;
             if (ready) scan();
-          });
+          },
+          80);
     }
   }
 
@@ -272,13 +327,18 @@ final class Playback {
     for (Map.Entry<Object, Candidate> entry : new ArrayList<>(candidates.entrySet())) {
       Object target = entry.getKey();
       Candidate c = entry.getValue();
-      if (target == null || !Boolean.TRUE.equals(invoke(playing, target))) continue;
+      if (target == null) continue;
+      View bound = c.view == null ? null : c.view.get();
+      if (target != player && bound != null && !bound.isAttachedToWindow()) continue;
+      if (!Boolean.TRUE.equals(invoke(playing, target))) continue;
       String media = identity(target);
       if (media == null || media.isEmpty()) continue;
       View view = c.view == null ? null : c.view.get();
       long area = 0;
       if (!background && view != null && view.isShown() && view.getGlobalVisibleRect(bounds))
         area = (long) bounds.width() * bounds.height();
+      // Keep the active session on a partially dragged page until another page is clearly dominant.
+      if (target == player && area > 0) area += area / 5;
       if (best == null
           || area > bestArea
           || (area == bestArea

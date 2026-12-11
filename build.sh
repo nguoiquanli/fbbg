@@ -35,5 +35,5 @@ for entry in classes.dex assets/facebook589.properties META-INF/xposed/{java_ini
     unzip -p "$work/signed.apk" "$entry" > "$work/check"
     test -s "$work/check"
 done
-mv "$work/signed.apk" build/com.nguoiquanli.fbbg.apk
-sha256sum build/com.nguoiquanli.fbbg.apk
+mv "$work/signed.apk" "build/Facebook Background Playback.apk"
+sha256sum "build/Facebook Background Playback.apk"

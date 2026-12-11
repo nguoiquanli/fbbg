@@ -60,16 +60,23 @@ jobs:
             echo "A newer commit is on main. Skipping publication."
             exit 0
           fi
-          apk="$TAG-${GITHUB_SHA:0:7}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.apk"
-          mv "build/$TAG.apk" "build/$apk"
+          label=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("AndroidManifest.xml").find("application").attrib["{http://schemas.android.com/apk/res/android}label"])')
+          version=$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("AndroidManifest.xml").getroot().attrib["{http://schemas.android.com/apk/res/android}versionName"])')
+          apk="$label.apk"
+          title="$label $version"
+          asset="$apk"
+          # GitHub normalizes spaces in asset URLs. Preserve the exact display name.
+          remote="${apk// /.}"
+          cp "build/$apk" "$RUNNER_TEMP/$remote"
+          upload="$RUNNER_TEMP/$remote#$asset"
           digest=$(sha256sum "build/$apk" | cut -d' ' -f1)
           printf 'Commit %s\n\nSHA-256 (%s)\n\n%s\n' "$GITHUB_SHA" "$apk" "$digest" > "$RUNNER_TEMP/notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "build/$apk"
+            gh release upload "$TAG" "$upload" --clobber
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true
-            gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release edit "$TAG" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
           else
-            gh release create "$TAG" "build/$apk" --target "$GITHUB_SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" "$upload" --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/asset-names"
           while IFS= read -r older; do

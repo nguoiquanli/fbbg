@@ -5,7 +5,7 @@ import java.util.*;
 
 /** Resolves bytecode semantics on the installed APK. No version-name or obfuscated-name table. */
 public final class Resolver {
-  public static final String REV = "fbbg-589-v2";
+  public static final String REV = "fbbg-rate-v3";
   static final String VPP = "com.facebook.video.engine.api.VideoPlayerParams";
   static final String MEDIA = "com.facebook.graphql.model.GraphQLMedia";
   static final String BASE = "com.facebook.graphql.modelutil.BaseModelWithTree";
@@ -400,7 +400,21 @@ public final class Resolver {
     for (DexIndex.Method m : local(d, SERVICE))
       for (DexIndex.MethodRef ref : d.code(m).calls)
         if (ref.owner.equals(pause.owner) && ref.descriptor.equals("()F")) speeds.add(ref);
-    if (speeds.size() == 1) put(p, "speed", speeds.iterator().next());
+    if (speeds.size() == 1) {
+      DexIndex.MethodRef rate = speeds.iterator().next();
+      put(p, "speed", rate);
+      Set<String> delegates = new HashSet<>();
+      for (DexIndex.MethodRef call : d.code(d.defined(rate)).calls)
+        if (call.descriptor.equals("()F")) delegates.add(call.owner);
+      List<DexIndex.Method> candidates = new ArrayList<>();
+      for (DexIndex.Method m : ms)
+        if (inst(m)
+            && m.descriptor.equals("(F)V")
+            && d.code(m).calls.stream()
+                .anyMatch(c -> delegates.contains(c.owner) && c.descriptor.equals("(F)V")))
+          candidates.add(m);
+      if (candidates.size() == 1) put(p, "speedSetter", candidates.get(0));
+    }
   }
 
   static void metadata(DexIndex d, Properties p) {
