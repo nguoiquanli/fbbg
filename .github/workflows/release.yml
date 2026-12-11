@@ -76,11 +76,12 @@ jobs:
           title="$label $version"
           release_apk=build/FacebookBackgroundPlayback.apk
           debug_apk=build/FacebookBackgroundPlayback-debug.apk
+          release_sha=$(sha256sum "$release_apk" | cut -d ' ' -f 1)
+          debug_sha=$(sha256sum "$debug_apk" | cut -d ' ' -f 1)
           {
             printf 'Commit %s\n\n' "$GITHUB_SHA"
-            printf '%s\n\n' '- FacebookBackgroundPlayback.apk: Official build without module diagnostics.' '- FacebookBackgroundPlayback-debug.apk: Debug build with logs in Download/fbbg.'
-            printf 'SHA-256\n\n'
-            sha256sum "$release_apk" "$debug_apk"
+            printf '%s\n  SHA-256: `%s`\n\n' '- FacebookBackgroundPlayback.apk: Official build without module diagnostics.' "$release_sha"
+            printf '%s\n  SHA-256: `%s`\n' '- FacebookBackgroundPlayback-debug.apk: Debug build with logs in Download/fbbg.' "$debug_sha"
           } > "$RUNNER_TEMP/notes.md"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "$release_apk" "$debug_apk" --clobber
@@ -91,15 +92,15 @@ jobs:
           fi
       - name: Check LSPosed publishing access
         env:
-          LSPOSED_RELEASE_TOKEN: ${{ secrets.LSPOSED_RELEASE_TOKEN }}
+          LSPOSED_REPO_SYNC: ${{ secrets.LSPOSED_REPO_SYNC }}
         run: |
-          : "${LSPOSED_RELEASE_TOKEN:?Set LSPOSED_RELEASE_TOKEN with write access to Xposed-Modules-Repo/cv.nguoiquanli.fbbg}"
+          : "${LSPOSED_REPO_SYNC:?Set LSPOSED_REPO_SYNC with write access to Xposed-Modules-Repo/cv.nguoiquanli.fbbg}"
       - name: Check out LSPosed repository
         uses: actions/checkout@v4
         with:
           repository: Xposed-Modules-Repo/cv.nguoiquanli.fbbg
           ref: main
-          token: ${{ secrets.LSPOSED_RELEASE_TOKEN }}
+          token: ${{ secrets.LSPOSED_REPO_SYNC }}
           path: lsposed-target
           persist-credentials: true
       - name: Mirror source without workflows
@@ -134,7 +135,7 @@ jobs:
       - name: Publish official APK to LSPosed
         env:
           GH_TOKEN: ${{ github.token }}
-          LSPOSED_RELEASE_TOKEN: ${{ secrets.LSPOSED_RELEASE_TOKEN }}
+          LSPOSED_REPO_SYNC: ${{ secrets.LSPOSED_REPO_SYNC }}
         run: |
           set -euo pipefail
           head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
@@ -142,7 +143,7 @@ jobs:
             echo "A newer commit is on main. Skipping LSPosed publication."
             exit 0
           fi
-          : "${LSPOSED_RELEASE_TOKEN:?Set LSPOSED_RELEASE_TOKEN with Contents write access to Xposed-Modules-Repo/cv.nguoiquanli.fbbg}"
+          : "${LSPOSED_REPO_SYNC:?Set LSPOSED_REPO_SYNC with Contents write access to Xposed-Modules-Repo/cv.nguoiquanli.fbbg}"
           target=Xposed-Modules-Repo/cv.nguoiquanli.fbbg
           apk=build/FacebookBackgroundPlayback.apk
           readarray -t version < <(python3 - <<'PY'
@@ -157,7 +158,7 @@ jobs:
           digest="sha256:$(sha256sum "$apk" | cut -d ' ' -f 1)"
           source_digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "FacebookBackgroundPlayback.apk") | .digest')
           [[ "$source_digest" == "$digest" ]] || { echo "Upstream release digest does not match the local APK."; exit 1; }
-          export GH_TOKEN="$LSPOSED_RELEASE_TOKEN"
+          export GH_TOKEN="$LSPOSED_REPO_SYNC"
           # Check access before publishing so a missing grant fails visibly.
           gh api "repos/$target" >/dev/null
           target_head=$(gh api "repos/$target/git/ref/heads/main" --jq '.object.sha')
