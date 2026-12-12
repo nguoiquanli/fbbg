@@ -103,6 +103,29 @@ jobs:
           token: ${{ secrets.LSPOSED_REPO_SYNC }}
           path: lsposed-target
           persist-credentials: true
+      - name: Publish LSPosed catalog metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main. Skipping catalog metadata."
+            exit 0
+          fi
+          target="$GITHUB_WORKSPACE/lsposed-target"
+          mkdir -p "$target/app/src/main/resources/META-INF/xposed"
+          cp app/src/main/resources/META-INF/xposed/module.prop "$target/app/src/main/resources/META-INF/xposed/module.prop"
+          printf 'https://github.com/%s\n' "$GITHUB_REPOSITORY" > "$target/SOURCE_URL"
+          git -C "$target" add app/src/main/resources/META-INF/xposed/module.prop SOURCE_URL
+          if git -C "$target" diff --cached --quiet; then
+            echo "LSPosed catalog metadata is current."
+            exit 0
+          fi
+          git -C "$target" config user.name 'github-actions[bot]'
+          git -C "$target" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$target" commit -m 'Update module name and libxposed API metadata'
+          git -C "$target" push origin HEAD:main
       - name: Publish official APK to LSPosed
         env:
           GH_TOKEN: ${{ github.token }}
