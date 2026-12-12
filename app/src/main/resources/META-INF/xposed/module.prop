@@ -1,4 +1,4 @@
 name=Facebook Background Playback
 description=Keep Facebook videos and Reels playing in the background.
-minApiVersion=102
+minApiVersion=101
 targetApiVersion=102
