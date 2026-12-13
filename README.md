@@ -25,6 +25,8 @@
 1. Install the [latest release APK](https://github.com/nguoiquanli/fbbg/releases/latest). Enable the module in LSPosed and scope it to **Facebook** or its clones.
 2. Force stop and reopen Facebook. Play a video, and enjoy Android's media controls.
 
+**During the initial launch after applying the module, its features may not yet operate stably. Please use the app for about 5 minutes and then restart it.**
+
 <details>
 <summary>Build and publish</summary>
 
