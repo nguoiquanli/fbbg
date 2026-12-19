@@ -184,12 +184,11 @@ final class Playback {
             mod.trace("Ignored autoplay from the outgoing Reel");
             return null;
           }
-          gesture.beforePlay(target);
-          if (ready && Looper.myLooper() == Looper.getMainLooper() && foregroundSettled())
-            pausePreviousSurface(target);
           Object result = call.proceed();
           main.post(
               () -> {
+                if (ready && Boolean.TRUE.equals(invoke(playing, target)))
+                  gesture.beforePlay(target);
                 candidate(target).lastPlay = SystemClock.elapsedRealtime();
                 if (target == player) userPaused = false;
                 queueScan();
@@ -517,9 +516,22 @@ final class Playback {
 
   private boolean differentViewer(Object outgoing, Object incoming, View oldView, View newView) {
     if (oldView == newView) return false;
-    ViewGroup oldPager = next.pagerFor(outgoing);
-    if (oldPager != null) return oldPager != next.pagerFor(incoming);
+    ViewGroup oldPager = next.gesturePager(outgoing);
+    if (oldPager != null && oldPager == next.gesturePager(incoming)) return false;
     return oldView.getRootView() != newView.getRootView() || visibleArea(oldView, new Rect()) == 0;
+  }
+
+  private void stopOutgoingPages(Object winner) {
+    ViewGroup list = next.gesturePager(winner);
+    if (list == null) return;
+    View selected = ReelNext.pageIn(candidates.get(winner), list);
+    if (!ReelGesture.centered(list, selected)) return;
+    for (Object peer : new ArrayList<>(candidates.keySet())) {
+      if (peer == null || peer == winner) continue;
+      View page = ReelNext.pageIn(candidates.get(peer), list);
+      if (page == null || page == selected || ReelGesture.centered(list, page)) continue;
+      pauseLeavingPlayer(peer, "outgoing video page");
+    }
   }
 
   private boolean pauseLeavingPlayer(Object old, String why) {
@@ -531,7 +543,10 @@ final class Playback {
   }
 
   void scan() {
-    if (foregroundGesture()) return;
+    if (foregroundGesture()) {
+      if (!touchInProgress) queueScan();
+      return;
+    }
     if (next.pending()) {
       try {
         next.checkHandoff();
@@ -572,7 +587,7 @@ final class Playback {
       String media = identity(target);
       if (media == null || media.isEmpty()) continue;
       long area = background ? 0 : visibleArea(bound, bounds);
-      if (checkForeground && bound != null && area == 0) continue;
+      if (checkForeground && area == 0) continue;
       // Keep the active session on a partially dragged page until another page is clearly dominant.
       if (target == player && area > 0) area += area / 5;
       boolean newSurface =
@@ -597,7 +612,10 @@ final class Playback {
       }
     }
     if (best != null) {
-      if (checkForeground) pausePreviousSurface(best);
+      if (checkForeground && bestArea > 0) {
+        pausePreviousSurface(best);
+        stopOutgoingPages(best);
+      }
       select(best, bestId);
       missingSince = 0;
     } else if (player != null) {

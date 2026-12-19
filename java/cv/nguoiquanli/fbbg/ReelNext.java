@@ -26,7 +26,13 @@ final class ReelNext {
 
   ViewGroup pagerFor(Object player) {
     Playback.Candidate c = playback.candidates.get(player);
-    if (!isReel(c) || c.view == null) return null;
+    return isReel(c) ? gesturePager(player) : null;
+  }
+
+  // Feed entry points can retain a feed origin even inside a full-height viewer.
+  ViewGroup gesturePager(Object player) {
+    Playback.Candidate c = playback.candidates.get(player);
+    if (c == null || c.view == null) return null;
     View child = c.view.get();
     for (View at = child; at != null; ) {
       if (at instanceof ViewGroup

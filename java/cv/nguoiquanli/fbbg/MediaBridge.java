@@ -404,11 +404,44 @@ final class MediaBridge {
     return playback.next.previousAvailable() ? "Video trước" : "Không còn video trước";
   }
 
+  private android.graphics.drawable.Icon smallIcon;
+
+  // SystemUI tints the alpha mask. Leave the letter transparent.
+  private android.graphics.drawable.Icon facebookIcon() {
+    if (smallIcon == null) {
+      Bitmap mask = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+      android.graphics.Canvas canvas = new android.graphics.Canvas(mask);
+      android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+      paint.setColor(0xffffffff);
+      android.graphics.Path path = new android.graphics.Path();
+      path.addCircle(48, 48, 47, android.graphics.Path.Direction.CW);
+      path.setFillType(android.graphics.Path.FillType.EVEN_ODD);
+      path.moveTo(40, 95);
+      path.lineTo(40, 59);
+      path.lineTo(28, 59);
+      path.lineTo(28, 45);
+      path.lineTo(40, 45);
+      path.lineTo(40, 35);
+      path.cubicTo(40, 19, 50, 13, 69, 17);
+      path.lineTo(69, 29);
+      path.cubicTo(58, 28, 56, 30, 56, 37);
+      path.lineTo(56, 45);
+      path.lineTo(69, 45);
+      path.lineTo(67, 59);
+      path.lineTo(56, 59);
+      path.lineTo(56, 95);
+      path.close();
+      canvas.drawPath(path, paint);
+      smallIcon = android.graphics.drawable.Icon.createWithBitmap(mask);
+    }
+    return smallIcon;
+  }
+
   Notification notification() {
     MediaMetadata meta = session == null ? null : session.getController().getMetadata();
     Notification.Builder b =
         new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(facebookIcon())
             .setContentTitle(
                 meta == null ? "Facebook video" : meta.getString(MediaMetadata.METADATA_KEY_TITLE))
             .setContentText(

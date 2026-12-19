@@ -16,7 +16,7 @@ final class ReelGesture {
   private WeakReference<ViewGroup> pager;
   private WeakReference<View> page;
   private float startX, startY;
-  private int startTop;
+  private float startTop;
   private volatile boolean vertical;
   private boolean deferredAutoplay;
   private volatile boolean touching;
@@ -34,24 +34,29 @@ final class ReelGesture {
     return player != null && target == player;
   }
 
-  void recordPause(String reason, Object player) {
-    if (!isCurrent(player)) return;
+  private static boolean visibilityReason(String reason) {
     switch (reason) {
       case "BY_SHORT_FORM_VIDEO_INVISIBLE":
       case "BY_FB_SHORTS_TOFU_NOT_VISIBLE":
       case "BY_COLLECTIONS_REELS_NOT_VISIBLE":
       case "BY_AUTOPLAY":
       case "BY_USER_SWIPE":
-        visibilityPause = true;
-        break;
+      case "BY_FB_SHORTS_IN_FEED_UNIT_NOT_VISIBLE":
+        return true;
       default:
-        otherPause = true;
+        return false;
     }
+  }
+
+  void recordPause(String reason, Object player) {
+    if (!isCurrent(player)) return;
+    if (visibilityReason(reason)) visibilityPause = true;
+    else otherPause = true;
     playback.mod.trace("Reels gesture pause reason=" + reason);
   }
 
   boolean keepPlaying(String reason, Object nativeReason) {
-    if ((!reason.equals("BY_AUTOPLAY") && !reason.equals("BY_SHORT_FORM_VIDEO_INVISIBLE"))
+    if (!visibilityReason(reason)
         || otherPause
         || (!touching && android.os.SystemClock.elapsedRealtime() >= settleDeadline)) return false;
     if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -59,7 +64,7 @@ final class ReelGesture {
       Object old = target;
       playback.main.post(
           () -> {
-            if (old != target || playback.background) return;
+            if (old != target || playback.background || !id.equals(playback.identity(old))) return;
             if (!keepPlaying(reason, nativeReason))
               playback.invoke(playback.pause, old, nativeReason);
           });
@@ -69,14 +74,20 @@ final class ReelGesture {
     View child = page == null ? null : page.get();
     if (list == null || child == null || !child.isShown() || child.getParent() != list)
       return false;
-    int center = list.getHeight() / 2;
-    if ((!vertical && Math.abs(child.getTop() - startTop) < 2)
-        || child.getTop() > center
-        || child.getBottom() <= center) return false;
+    if ((!vertical && Math.abs(child.getY() - startTop) < 2)
+        || !centered(list, child) || !id.equals(playback.identity(target))) return false;
     deferredAutoplay = true;
     deferredReason = nativeReason;
     playback.mod.trace("Deferred visibility pause while the same Reel is centered");
     return true;
+  }
+
+  static boolean centered(ViewGroup list, View child) {
+    android.graphics.Rect viewport = new android.graphics.Rect();
+    android.graphics.Rect bounds = new android.graphics.Rect();
+    return child != null && child.isShown() && list.getGlobalVisibleRect(viewport)
+        && child.getGlobalVisibleRect(bounds)
+        && bounds.contains(viewport.centerX(), viewport.centerY());
   }
 
   void beforePlay(Object incoming) {
@@ -88,8 +99,8 @@ final class ReelGesture {
     View next = list == null ? null : ReelNext.pageIn(playback.candidates.get(incoming), list);
     if (next == null
         || next == page.get()
-        || next.getTop() > list.getHeight() / 2
-        || next.getBottom() <= list.getHeight() / 2
+        || !centered(list, next)
+        || centered(list, page.get())
         || !id.equals(playback.identity(target))) return;
     Object outgoing = target;
     Object reason = deferredReason;
@@ -103,13 +114,13 @@ final class ReelGesture {
       case MotionEvent.ACTION_DOWN:
         clear();
         if (playback.userPaused || !playback.isPlaying() || !playback.syncIdentity()) return;
-        ViewGroup list = playback.next.pager();
+        ViewGroup list = playback.next.gesturePager(playback.player);
         View child =
             list == null ? null : ReelNext.pageIn(playback.candidates.get(playback.player), list);
         if (child == null || !child.isShown()) return;
         startX = e.getX();
         startY = e.getY();
-        startTop = child.getTop();
+        startTop = child.getY();
         pager = new WeakReference<>(list);
         page = new WeakReference<>(child);
         id = playback.id;
@@ -140,6 +151,7 @@ final class ReelGesture {
   void clear() {
     playback.main.removeCallbacks(settled);
     target = null;
+    settleDeadline = 0;
     visibilityPause = false;
     otherPause = false;
     vertical = false;
@@ -163,17 +175,16 @@ final class ReelGesture {
     if (list != null && list.isShown()) {
       for (Object player : playback.candidates.keySet()) {
         View child = ReelNext.pageIn(playback.candidates.get(player), list);
-        if (child == null
-            || Math.abs(startTop - child.getTop()) > 16
-            || child.getTop() > list.getHeight() / 2
-            || child.getBottom() <= list.getHeight() / 2) continue;
+        if (!centered(list, child)) continue;
         boolean playing = Boolean.TRUE.equals(playback.invoke(playback.playing, player));
         if (playing) {
           beforePlay(player);
           clear();
           return;
         }
-        if (id.equals(playback.identity(player))) candidate = player;
+        if (player == old && player == playback.player && child == page.get()
+            && Math.abs(startTop - child.getY()) <= 16
+            && id.equals(playback.identity(player))) candidate = player;
       }
     }
     if (candidate == null && android.os.SystemClock.elapsedRealtime() < settleDeadline) {
@@ -182,16 +193,13 @@ final class ReelGesture {
     }
     if (candidate == null && deferredAutoplay && list != null) {
       View originalPage = ReelNext.pageIn(playback.candidates.get(old), list);
-      int center = list.getHeight() / 2;
-      if (originalPage != null
-          && (originalPage.getTop() > center || originalPage.getBottom() <= center)
+      if (!centered(list, originalPage)
           && id.equals(playback.identity(old)))
         playback.invoke(playback.pause, old, deferredReason);
     }
     boolean canResume =
         candidate != null
-            && (candidate != playback.player
-                || playback.duration() <= 0
+            && (playback.duration() <= 0
                 || playback.position() < playback.duration() - 350);
     playback.mod.trace("Reels drag settled, matching paused player=" + (candidate != null));
     old = candidate;
