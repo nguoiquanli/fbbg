@@ -17,7 +17,7 @@
 ## Features
 
 - Keep Facebook videos and Reels playing in the background, including while the screen is locked.
-- Play, pause, seek ±5/10 seconds, and switch Reels from Android's media controls.
+- Play, pause, seek ±5 seconds on clips under 30 seconds or ±10 seconds on longer videos, and switch Reels from Android's media controls.
 - Automatically enable Data Saver and lower video quality in the background, then restore your selected quality when you return.
 
 ## Install

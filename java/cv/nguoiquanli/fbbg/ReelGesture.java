@@ -18,6 +18,8 @@ final class ReelGesture {
   private float startX, startY;
   private float startTop;
   private volatile boolean vertical;
+  private boolean feedViewer;
+  private final Runnable checkPage = this::releaseIfMoved;
   private boolean deferredAutoplay;
   private volatile boolean touching;
   private volatile Object deferredReason;
@@ -56,7 +58,9 @@ final class ReelGesture {
   }
 
   boolean keepPlaying(String reason, Object nativeReason) {
-    if (!visibilityReason(reason)
+    if ((!feedViewer && !reason.equals("BY_AUTOPLAY")
+            && !reason.equals("BY_SHORT_FORM_VIDEO_INVISIBLE"))
+        || !visibilityReason(reason)
         || otherPause
         || (!touching && android.os.SystemClock.elapsedRealtime() >= settleDeadline)) return false;
     if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -78,6 +82,8 @@ final class ReelGesture {
         || !centered(list, child) || !id.equals(playback.identity(target))) return false;
     deferredAutoplay = true;
     deferredReason = nativeReason;
+    list.removeCallbacks(checkPage);
+    list.postOnAnimation(checkPage);
     playback.mod.trace("Deferred visibility pause while the same Reel is centered");
     return true;
   }
@@ -90,6 +96,34 @@ final class ReelGesture {
         && bounds.contains(viewport.centerX(), viewport.centerY());
   }
 
+  // A slow drag can cross the midpoint without a second native pause request.
+  private void releaseIfMoved() {
+    if (!deferredAutoplay || playback.background || target == null) return;
+    ViewGroup list = pager.get();
+    View child = page.get();
+    if (list == null || !list.isShown()) return;
+    if (child == null || child.getParent() != list || !centered(list, child)) {
+      releaseOutgoing();
+    } else if (touching || android.os.SystemClock.elapsedRealtime() < settleDeadline) {
+      list.postOnAnimation(checkPage);
+    }
+  }
+
+  private void releaseOutgoing() {
+    Object outgoing = target;
+    Object reason = deferredReason;
+    ViewGroup list = pager.get();
+    View bound = list == null ? null : ReelNext.pageIn(playback.candidates.get(outgoing), list);
+    if (outgoing == null || (bound != null && bound != page.get())
+        || !id.equals(playback.identity(outgoing))) {
+      clear();
+      return;
+    }
+    clear();
+    if (Boolean.TRUE.equals(playback.invoke(playback.playing, outgoing)))
+      playback.invoke(playback.pause, outgoing, reason);
+  }
+
   void beforePlay(Object incoming) {
     if (!deferredAutoplay
         || incoming == target
@@ -97,15 +131,12 @@ final class ReelGesture {
         || Looper.myLooper() != Looper.getMainLooper()) return;
     ViewGroup list = pager == null ? null : pager.get();
     View next = list == null ? null : ReelNext.pageIn(playback.candidates.get(incoming), list);
-    if (next == null
-        || next == page.get()
-        || !centered(list, next)
-        || centered(list, page.get())
-        || !id.equals(playback.identity(target))) return;
-    Object outgoing = target;
-    Object reason = deferredReason;
-    clear();
-    playback.invoke(playback.pause, outgoing, reason);
+    if (next == null || next == page.get()) return;
+    // A partially visible neighbor can start audio before it reaches the midpoint.
+    if (!centered(list, next)
+        && !(vertical && next.isShown() && next.getGlobalVisibleRect(new android.graphics.Rect())))
+      return;
+    releaseOutgoing();
   }
 
   void onTouch(MotionEvent e) {
@@ -118,6 +149,7 @@ final class ReelGesture {
         View child =
             list == null ? null : ReelNext.pageIn(playback.candidates.get(playback.player), list);
         if (child == null || !child.isShown()) return;
+        feedViewer = playback.next.pager() == null;
         startX = e.getX();
         startY = e.getY();
         startTop = child.getY();
@@ -150,6 +182,8 @@ final class ReelGesture {
 
   void clear() {
     playback.main.removeCallbacks(settled);
+    ViewGroup list = pager == null ? null : pager.get();
+    if (list != null) list.removeCallbacks(checkPage);
     target = null;
     settleDeadline = 0;
     visibilityPause = false;

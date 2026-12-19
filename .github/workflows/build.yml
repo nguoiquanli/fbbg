@@ -74,11 +74,17 @@ jobs:
           version="${manifest[2]}"
           tag="${manifest[1]}-$version"
           title="$label $version"
+          printf '%s\n' '## Changes' '' \
+            '- Restore earlier playback handoff during Reels swipes to reduce overlapping audio.' \
+            '- Avoid pausing upcoming feed videos while the viewer is still scrolling.' \
+            '- Seek by 5 seconds on videos under 30 seconds and 10 seconds otherwise.' \
+            '- Lower the letter in the Facebook notification icon slightly.' '' > "$RUNNER_TEMP/changes.md"
           release_apk=build/FacebookBackgroundPlayback.apk
           debug_apk=build/FacebookBackgroundPlayback-debug.apk
           release_sha=$(sha256sum "$release_apk" | cut -d ' ' -f 1)
           debug_sha=$(sha256sum "$debug_apk" | cut -d ' ' -f 1)
           {
+            cat "$RUNNER_TEMP/changes.md"
             printf 'Commit %s\n\n' "$GITHUB_SHA"
             printf '%s\n  SHA-256: `%s`\n\n' '- FacebookBackgroundPlayback.apk: Official build without module diagnostics.' "$release_sha"
             printf '%s\n  SHA-256: `%s`\n' '- FacebookBackgroundPlayback-debug.apk: Debug build with logs in Download/fbbg.' "$debug_sha"
@@ -134,6 +140,7 @@ jobs:
           gh api "repos/$target" >/dev/null
           target_head=$(gh api "repos/$target/git/ref/heads/main" --jq '.object.sha')
           {
+            cat "$RUNNER_TEMP/changes.md"
             printf 'Official signed APK from [source release](https://github.com/%s/releases/tag/%s).\n\n' "$GITHUB_REPOSITORY" "$tag"
             printf 'Commit: %s\n\nSHA-256: `%s`\n' "$GITHUB_SHA" "${digest#sha256:}"
           } > "$RUNNER_TEMP/lsposed-notes.md"

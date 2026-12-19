@@ -70,10 +70,10 @@ final class MediaBridge {
                   playback.control(!playback.isPlaying());
                   break;
                 case "back":
-                  playback.seekTo(playback.position() - 10000);
+                  playback.seekTo(playback.position() - seekSeconds() * 1000L);
                   break;
                 case "next":
-                  playback.seekTo(playback.position() + 10000);
+                  playback.seekTo(playback.position() + seekSeconds() * 1000L);
                   break;
                 case "previous":
                   playback.skipPrevious();
@@ -255,11 +255,11 @@ final class MediaBridge {
             }
 
             public void onRewind() {
-              playback.seekTo(playback.position() - 10000);
+              playback.seekTo(playback.position() - seekSeconds() * 1000L);
             }
 
             public void onFastForward() {
-              playback.seekTo(playback.position() + 10000);
+              playback.seekTo(playback.position() + seekSeconds() * 1000L);
             }
 
             public void onSkipToPrevious() {
@@ -297,9 +297,15 @@ final class MediaBridge {
             .build());
   }
 
+  private int seekSeconds() {
+    long duration = playback.duration();
+    return duration > 0 && duration < 30_000 ? 5 : 10;
+  }
+
   void update() {
     if (session == null) return;
     if (!playback.syncIdentity()) return;
+    int seconds = seekSeconds();
     boolean playing = playback.isPlaying();
     long actions =
         PlaybackState.ACTION_PLAY
@@ -315,8 +321,8 @@ final class MediaBridge {
     // Legacy SystemUI fills inner left/right, then outer left/right. Distinct
     // rewind and forward icons belong next to Play; video navigation stays outside.
     if (playback.seek != null && playback.position != null) {
-      state.addCustomAction("fbbg.back", "−10 giây", rewindIcon);
-      state.addCustomAction("fbbg.forward", "+10 giây", forwardIcon);
+      state.addCustomAction("fbbg.back", "−" + seconds + " giây", seconds == 5 ? android.R.drawable.ic_media_rew : rewindIcon);
+      state.addCustomAction("fbbg.forward", "+" + seconds + " giây", seconds == 5 ? android.R.drawable.ic_media_ff : forwardIcon);
     }
     if (playback.next.showNavigation()) {
       state.addCustomAction("fbbg.previous", previousLabel(), android.R.drawable.ic_media_previous);
@@ -414,8 +420,8 @@ final class MediaBridge {
       android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
       paint.setColor(0xffffffff);
       android.graphics.Path path = new android.graphics.Path();
-      path.addCircle(48, 48, 47, android.graphics.Path.Direction.CW);
-      path.setFillType(android.graphics.Path.FillType.EVEN_ODD);
+      android.graphics.Path circle = new android.graphics.Path();
+      circle.addCircle(48, 48, 47, android.graphics.Path.Direction.CW);
       path.moveTo(40, 95);
       path.lineTo(40, 59);
       path.lineTo(28, 59);
@@ -431,13 +437,16 @@ final class MediaBridge {
       path.lineTo(56, 59);
       path.lineTo(56, 95);
       path.close();
-      canvas.drawPath(path, paint);
+      path.offset(0, 2);
+      circle.op(path, android.graphics.Path.Op.DIFFERENCE);
+      canvas.drawPath(circle, paint);
       smallIcon = android.graphics.drawable.Icon.createWithBitmap(mask);
     }
     return smallIcon;
   }
 
   Notification notification() {
+    int seconds = seekSeconds();
     MediaMetadata meta = session == null ? null : session.getController().getMetadata();
     Notification.Builder b =
         new Notification.Builder(context, CHANNEL)
@@ -463,7 +472,7 @@ final class MediaBridge {
                 .build());
       if (playback.seek != null)
         b.addAction(
-            new Notification.Action.Builder(rewindIcon, "−10 giây", command("back", 1)).build());
+            new Notification.Action.Builder(seconds == 5 ? android.R.drawable.ic_media_rew : rewindIcon, "−" + seconds + " giây", command("back", 1)).build());
       b.addAction(
           new Notification.Action.Builder(
                   playback.isPlaying()
@@ -474,7 +483,7 @@ final class MediaBridge {
               .build());
       if (playback.seek != null)
         b.addAction(
-            new Notification.Action.Builder(forwardIcon, "+10 giây", command("next", 3)).build());
+            new Notification.Action.Builder(seconds == 5 ? android.R.drawable.ic_media_ff : forwardIcon, "+" + seconds + " giây", command("next", 3)).build());
       if (hasNavigation)
         b.addAction(
             new Notification.Action.Builder(

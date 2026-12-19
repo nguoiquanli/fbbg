@@ -184,6 +184,7 @@ final class Playback {
             mod.trace("Ignored autoplay from the outgoing Reel");
             return null;
           }
+          if (ready) gesture.beforePlay(target);
           Object result = call.proceed();
           main.post(
               () -> {
@@ -517,21 +518,10 @@ final class Playback {
   private boolean differentViewer(Object outgoing, Object incoming, View oldView, View newView) {
     if (oldView == newView) return false;
     ViewGroup oldPager = next.gesturePager(outgoing);
-    if (oldPager != null && oldPager == next.gesturePager(incoming)) return false;
+    if (oldPager != null && oldPager == next.gesturePager(incoming))
+      return visibleArea(oldView, new Rect()) == 0
+          && ReelGesture.centered(oldPager, ReelNext.pageIn(candidates.get(incoming), oldPager));
     return oldView.getRootView() != newView.getRootView() || visibleArea(oldView, new Rect()) == 0;
-  }
-
-  private void stopOutgoingPages(Object winner) {
-    ViewGroup list = next.gesturePager(winner);
-    if (list == null) return;
-    View selected = ReelNext.pageIn(candidates.get(winner), list);
-    if (!ReelGesture.centered(list, selected)) return;
-    for (Object peer : new ArrayList<>(candidates.keySet())) {
-      if (peer == null || peer == winner) continue;
-      View page = ReelNext.pageIn(candidates.get(peer), list);
-      if (page == null || page == selected || ReelGesture.centered(list, page)) continue;
-      pauseLeavingPlayer(peer, "outgoing video page");
-    }
   }
 
   private boolean pauseLeavingPlayer(Object old, String why) {
@@ -612,10 +602,7 @@ final class Playback {
       }
     }
     if (best != null) {
-      if (checkForeground && bestArea > 0) {
-        pausePreviousSurface(best);
-        stopOutgoingPages(best);
-      }
+      if (checkForeground && bestArea > 0) pausePreviousSurface(best);
       select(best, bestId);
       missingSince = 0;
     } else if (player != null) {
