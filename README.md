@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/nguoiquanli/fbbg/releases/latest">Download</a> ·
-  <a href="https://github.com/Xposed-Modules-Repo/cv.nguoiquanli.fbbg">LSPosed listing</a> ·
+  <a href="https://github.com/Xposed-Modules-Repo/cv.nguoiquanli.fbbg">LSPosed repo</a> ·
   <a href="https://github.com/nguoiquanli/nql-patches">Morphe patches</a>
 </p>
 
