@@ -5,6 +5,8 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.*;
 import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
+import java.lang.ref.WeakReference;
 import android.media.*;
 import android.media.session.*;
 import android.os.*;
@@ -126,6 +128,7 @@ final class MediaBridge {
           }
           return result;
         });
+    installDynamicIcons();
   }
 
   static Method inherited(Class<?> c, String n, Class<?>... p) throws Exception {
@@ -240,31 +243,173 @@ final class MediaBridge {
 
   private android.graphics.drawable.Icon backFive, forwardFive;
 
-  private android.graphics.drawable.Icon nativeFive(Object factory, Class<?> type,
-      Object style, Object size, String direction) throws Exception {
-    Object glyph = icon(type, "SKIP_" + direction + "_5");
-    for (Method m : factory.getClass().getDeclaredMethods()) {
-      if (m.getReturnType() != android.graphics.drawable.Drawable.class
-          || Modifier.isStatic(m.getModifiers())) continue;
-      Class<?>[] a = m.getParameterTypes();
-      if (a.length != 4 || a[0] != Context.class || !a[1].isInstance(glyph)
-          || !a[2].isInstance(size) || !a[3].isInstance(style)) continue;
-      m.setAccessible(true);
-      android.graphics.drawable.Drawable drawable =
-          (android.graphics.drawable.Drawable) m.invoke(factory, service, glyph, size, style);
-      if (drawable == null) continue;
-      int px = Math.max(1, Math.round(24 * context.getResources().getDisplayMetrics().density));
-      Bitmap bitmap = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
-      android.graphics.Rect old = drawable.copyBounds();
-      try {
-        drawable.setBounds(0, 0, px, px);
-        drawable.draw(new android.graphics.Canvas(bitmap));
-      } finally {
-        drawable.setBounds(old);
+  // Observe the first real Facebook icon request. Do not retain an Activity or a user session.
+  private Method dynamicLoader;
+  private Class<?> glyphType;
+  private volatile WeakReference<Object> provider = new WeakReference<>(null);
+  private volatile WeakReference<Object> user = new WeakReference<>(null);
+  private volatile Class<?> sizeType, styleType;
+  private long nextIconAttempt;
+  private FiveRequest pendingFive;
+
+  private void installDynamicIcons() {
+    try {
+      if (plan.plan.containsKey("dynamicIconLoader")) {
+        dynamicLoader = plan.method("dynamicIconLoader");
+        glyphType = Class.forName(plan.plan.getProperty("dynamicIconType"), false, plan.loader);
+      } else if (plan.plan.containsKey("iconResource")) {
+        // The bundled v589 plan predates dynamic icon discovery.
+        Method resource = plan.method("iconResource");
+        Class<?>[] r = resource.getParameterTypes();
+        glyphType = plan.field("iconBack").getDeclaringClass();
+        for (Method m : resource.getDeclaringClass().getDeclaredMethods()) {
+          Class<?>[] a = m.getParameterTypes();
+          if (!Modifier.isStatic(m.getModifiers()) && m.getReturnType() == Drawable.class
+              && a.length == 5 && a[0] == Context.class
+              && a[1].getName().equals("com.facebook.auth.usersession.FbUserSession")
+              && a[2] == r[1] && a[3] == r[3] && a[4] == r[2]) {
+            dynamicLoader = m;
+            break;
+          }
+        }
       }
-      return android.graphics.drawable.Icon.createWithBitmap(bitmap);
+      if (dynamicLoader == null) {
+        mod.trace("Dynamic seek unavailable: " + plan.plan.getProperty("dynamicIcons.status"));
+        return;
+      }
+      mod.hookSafe(dynamicLoader, call -> {
+        Object result = call.proceed();
+        if (provider.get() != null && user.get() != null) return result;
+        if (!glyphType.isInstance(call.arg(2)) || call.arg(1) == null
+            || !(call.arg(3) instanceof Enum<?>) || !(call.arg(4) instanceof Enum<?>)) return result;
+        sizeType = ((Enum<?>) call.arg(3)).getDeclaringClass();
+        styleType = ((Enum<?>) call.arg(4)).getDeclaringClass();
+        user = new WeakReference<>(call.arg(1));
+        provider = new WeakReference<>(call.receiver());
+        main.post(this::requestFive);
+        return result;
+      });
+      mod.trace("Dynamic seek hook installed on " + dynamicLoader.getDeclaringClass().getName());
+    } catch (Exception | LinkageError e) {
+      mod.trace("Dynamic seek hook failed: " + FacebookModule.reason(e));
     }
-    return null;
+  }
+
+  private void requestFive() {
+    if (session == null || service == null || pendingFive != null || backFive != null
+        || seekSeconds() != 5 || SystemClock.elapsedRealtime() < nextIconAttempt) return;
+    Object factory = provider.get(), account = user.get();
+    if (factory == null || account == null) return;
+    nextIconAttempt = SystemClock.elapsedRealtime() + 30000;
+    try {
+      Object size = icon(sizeType, "SIZE_24"), style = icon(styleType, "FILLED");
+      Object left = icon(glyphType, "SKIP_BACKWARD_5"), right = icon(glyphType, "SKIP_FORWARD_5");
+      // Some builds expose an ordinary resource ID as well as a network drawable.
+      try {
+        Method resource = resourceMethod(factory, glyphType, style, size);
+        int a = (Integer) resource.invoke(factory, context, left, style, size);
+        int b = (Integer) resource.invoke(factory, context, right, style, size);
+        mod.trace("Dynamic 5s resource IDs " + Integer.toHexString(a) + "/" + Integer.toHexString(b));
+        if (a != longSeek.back && b != longSeek.forward && checkedIcons(a, b) != null
+            && portableArrow(a) && portableArrow(b)) {
+          shortSeek = new SeekIcons(a, b);
+          lastNotification = "";
+          return;
+        }
+      } catch (Exception | LinkageError ignored) {
+        // A drawable can still be loaded without a resource ID.
+      }
+      Drawable back = (Drawable) dynamicLoader.invoke(factory, context, account, left, size, style);
+      Drawable forward = (Drawable) dynamicLoader.invoke(factory, context, account, right, size, style);
+      if (back == null || forward == null || back == forward)
+        throw new IllegalStateException("Missing 5s drawable pair");
+      pendingFive = new FiveRequest(back, forward);
+      mod.trace("Dynamic 5s requested: " + back.getClass().getName());
+      main.post(pendingFive);
+    } catch (Exception | LinkageError e) {
+      mod.trace("Dynamic 5s request failed: " + FacebookModule.reason(e));
+    }
+  }
+
+  // Drawing once starts Facebook's network drawable. Wait for both directions before publishing.
+  private final class FiveRequest implements Drawable.Callback, Runnable {
+    final Drawable[] pair;
+    final int px = Math.max(1, Math.min(192, Math.round(24 * context.getResources().getDisplayMetrics().density)));
+    final Bitmap[] images = new Bitmap[2];
+    final long deadline = SystemClock.uptimeMillis() + 12000;
+    final int[] pixels = new int[px * px];
+
+    FiveRequest(Drawable back, Drawable forward) {
+      pair = new Drawable[] {back, forward};
+    }
+
+    public void invalidateDrawable(Drawable who) {
+      main.removeCallbacks(this);
+      main.postDelayed(this, 50);
+    }
+
+    public void scheduleDrawable(Drawable who, Runnable what, long when) {
+      main.postAtTime(what, this, when);
+    }
+
+    public void unscheduleDrawable(Drawable who, Runnable what) {
+      main.removeCallbacks(what, this);
+    }
+
+    void close() {
+      main.removeCallbacks(this);
+      main.removeCallbacksAndMessages(this);
+      for (Drawable d : pair) if (d.getCallback() == this) d.setCallback(null);
+      if (pendingFive == this) pendingFive = null;
+    }
+
+    boolean render(int i) {
+      Drawable d = pair[i];
+      if (images[i] == null) {
+        images[i] = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+        if (d.getCallback() == null) d.setCallback(this);
+      }
+      Bitmap bitmap = images[i];
+      bitmap.eraseColor(0);
+      android.graphics.Rect old = d.copyBounds();
+      try {
+        d.setBounds(0, 0, px, px);
+        d.draw(new android.graphics.Canvas(bitmap));
+      } finally {
+        d.setBounds(old);
+      }
+      bitmap.getPixels(pixels, 0, px, 0, 0, px, px);
+      int ink = 0;
+      for (int pixel : pixels) if ((pixel >>> 24) > 32) ink++;
+      return ink > pixels.length / 100 && ink < pixels.length * 9 / 10;
+    }
+
+    public void run() {
+      if (pendingFive != this) return;
+      if (session == null || service == null || SystemClock.uptimeMillis() >= deadline) {
+        mod.trace("Dynamic 5s timed out");
+        close();
+        return;
+      }
+      try {
+        boolean left = render(0), right = render(1);
+        if (!left || !right || images[0].sameAs(images[1])) {
+          main.removeCallbacks(this);
+          main.postDelayed(this, 350);
+          return;
+        }
+        close();
+        android.graphics.drawable.Icon back = android.graphics.drawable.Icon.createWithBitmap(images[0]);
+        forwardFive = android.graphics.drawable.Icon.createWithBitmap(images[1]);
+        backFive = back;
+        mod.trace("Dynamic 5s bitmap pair ready for notification");
+        lastNotification = "";
+        if (seekSeconds() == 5) update();
+      } catch (RuntimeException | LinkageError e) {
+        close();
+        mod.trace("Dynamic 5s render failed: " + FacebookModule.reason(e));
+      }
+    }
   }
 
   private android.graphics.drawable.Icon notificationSeek(int seconds, boolean back) {
@@ -305,7 +450,6 @@ final class MediaBridge {
 
   void loadIcons() {
     if (service == null) return;
-    backFive = forwardFive = null;
     longSeek = numberedPair(10);
     shortSeek = numberedPair(5);
     mod.trace("Seek resolver: " + plan.plan.getProperty("seekIcons.status",
@@ -319,15 +463,6 @@ final class MediaBridge {
             ? Class.forName(plan.plan.getProperty("seekIconType"), false, plan.loader)
             : plan.field("iconBack").getDeclaringClass();
         Object size = plan.field("iconSize").get(null), style = plan.field("iconStyle").get(null);
-        if (shortSeek == null) {
-          try {
-            backFive = nativeFive(factory, type, style, size, "BACKWARD");
-            forwardFive = nativeFive(factory, type, style, size, "FORWARD");
-            mod.trace("Facebook 5s notification drawables=" + (backFive != null && forwardFive != null));
-          } catch (Exception | LinkageError e) {
-            mod.trace("5s drawable: " + FacebookModule.reason(e));
-          }
-        }
         Method resource = resourceMethod(factory, type, style, size);
         if (longSeek == null) longSeek = resolvePair(10, factory, resource, type, style, size);
         if (shortSeek == null) shortSeek = resolvePair(5, factory, resource, type, style, size);
@@ -475,6 +610,7 @@ final class MediaBridge {
     if (session == null) return;
     if (!playback.syncIdentity()) return;
     int seconds = seekSeconds();
+    if (seconds == 5) requestFive();
     boolean playing = playback.isPlaying();
     long actions =
         PlaybackState.ACTION_PLAY
@@ -691,6 +827,10 @@ final class MediaBridge {
   }
 
   void dispose(boolean remove) {
+    if (pendingFive != null) {
+      pendingFive.close();
+      nextIconAttempt = 0;
+    }
     artwork.reset();
     if (session != null) {
       session.setActive(false);
