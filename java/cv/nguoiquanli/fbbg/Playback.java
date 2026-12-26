@@ -123,7 +123,7 @@ final class Playback {
             .get();
     // Leaving a surface is not a manual pause. Facebook can carry BY_USER to the next item.
     exitReason =
-        Arrays.stream(pause.getParameterTypes()[0].getEnumConstants())
+        Arrays.<Object>stream(pause.getParameterTypes()[0].getEnumConstants())
             .filter(value -> ((Enum<?>) value).name().equals("BY_AUTOPLAY"))
             .findFirst()
             .orElse(reason);
