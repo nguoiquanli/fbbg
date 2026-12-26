@@ -30,7 +30,6 @@ final class MediaBridge {
   String lastMetadata = "", lastNotification = "", sessionTarget = "";
   final Reflect plan;
   final Bitmap fallbackCover;
-  int rewindIcon = android.R.drawable.ic_media_rew, forwardIcon = android.R.drawable.ic_media_ff;
   final Artwork artwork =
       new Artwork(
           () -> {
@@ -172,53 +171,114 @@ final class MediaBridge {
     }
   }
 
-  void loadIcons() {
-    if (service == null) return;
-    if (!plan.plan.containsKey("iconResource")) {
-      loadViewerIcons();
-      return;
+  private static final class SeekIcons {
+    final int back, forward;
+
+    SeekIcons(int back, int forward) {
+      this.back = back;
+      this.forward = forward;
     }
-    try {
-      Object factory =
-          plan.method("iconFactory").invoke(null, plan.field("iconProvider").get(service));
-      Method resource = plan.method("iconResource");
-      Object size = plan.field("iconSize").get(null), style = plan.field("iconStyle").get(null);
-      int back =
-          (Integer)
-              resource.invoke(factory, context, plan.field("iconBack").get(null), style, size);
-      int forward =
-          (Integer)
-              resource.invoke(factory, context, plan.field("iconForward").get(null), style, size);
-      if (back != 0
-          && forward != 0
-          && context.getDrawable(back) != null
-          && context.getDrawable(forward) != null) {
-        rewindIcon = back;
-        forwardIcon = forward;
-        return;
-      }
-    } catch (Exception e) {
-      mod.failureOnce("seek_icons", "Biểu tượng tua: " + FacebookModule.reason(e));
-    }
-    loadViewerIcons();
   }
 
-  private void loadViewerIcons() {
-    String[][] pairs = {
-      {"fb_ic_skip_backward_10_24", "fb_ic_skip_forward_10_24"},
-      {"ic_replay_10", "ic_forward_10"},
-      {"ic_rewind_10", "ic_forward_10"}
-    };
-    for (String[] pair : pairs) {
-      int back = context.getResources().getIdentifier(pair[0], "drawable", context.getPackageName());
-      int forward = context.getResources().getIdentifier(pair[1], "drawable", context.getPackageName());
-      if (back != 0 && forward != 0) {
-        rewindIcon = back;
-        forwardIcon = forward;
-        return;
+  private static final SeekIcons DEFAULT_SEEK =
+      new SeekIcons(android.R.drawable.ic_media_rew, android.R.drawable.ic_media_ff);
+  private SeekIcons shortSeek = DEFAULT_SEEK, longSeek = DEFAULT_SEEK;
+
+  private SeekIcons icons(int seconds) {
+    return seconds == 5 ? shortSeek : longSeek;
+  }
+
+  private Object icon(Class<?> type, String name) throws NoSuchFieldException {
+    if (type.isEnum())
+      for (Object value : type.getEnumConstants())
+        if (name.equals(((Enum<?>) value).name())) return value;
+    throw new NoSuchFieldException(name);
+  }
+
+  private Method resourceMethod(Object factory, Class<?> type, Object style, Object size)
+      throws Exception {
+    if (plan.plan.containsKey("iconResource")) return plan.method("iconResource");
+    for (Method method : factory.getClass().getDeclaredMethods()) {
+      if (!method.getName().equals("getResourceId") || method.getReturnType() != int.class)
+        continue;
+      Class<?>[] args = method.getParameterTypes();
+      if (args.length == 4 && args[0] == Context.class && args[1].isAssignableFrom(type)
+          && args[2].isInstance(style) && args[3].isInstance(size)) {
+        method.setAccessible(true);
+        return method;
       }
     }
-    mod.trace("Using Android seek icons");
+    throw new NoSuchMethodException("getResourceId");
+  }
+
+  private SeekIcons checkedIcons(int back, int forward) {
+    if (back == 0 || forward == 0 || back == forward) return null;
+    if (context.getDrawable(back) == null || context.getDrawable(forward) == null) return null;
+    return new SeekIcons(back, forward);
+  }
+
+  private SeekIcons resolvePair(int seconds, Object factory, Method resource, Class<?> type,
+      Object style, Object size) {
+    try {
+      int back = (Integer) resource.invoke(factory, context,
+          icon(type, "SKIP_BACKWARD_" + seconds), style, size);
+      int forward = (Integer) resource.invoke(factory, context,
+          icon(type, "SKIP_FORWARD_" + seconds), style, size);
+      SeekIcons pair = checkedIcons(back, forward);
+      if (pair != null) {
+        mod.trace("Facebook seek " + seconds + "s: " + Integer.toHexString(back)
+            + "/" + Integer.toHexString(forward));
+        return pair;
+      }
+    } catch (Exception | LinkageError e) {
+      mod.trace("Facebook seek " + seconds + "s unavailable: " + e.getClass().getSimpleName());
+    }
+    return viewerIcons(seconds);
+  }
+
+  void loadIcons() {
+    if (service == null) return;
+    try {
+      if (plan.plan.containsKey("iconFactory")) {
+        Object factory =
+            plan.method("iconFactory").invoke(null, plan.field("iconProvider").get(service));
+        // The CRC-matched v589 plan already records the 10-second enum field.
+        Class<?> type = plan.plan.containsKey("seekIconType")
+            ? Class.forName(plan.plan.getProperty("seekIconType"), false, plan.loader)
+            : plan.field("iconBack").getDeclaringClass();
+        Object size = plan.field("iconSize").get(null), style = plan.field("iconStyle").get(null);
+        Method resource = resourceMethod(factory, type, style, size);
+        longSeek = resolvePair(10, factory, resource, type, style, size);
+        shortSeek = resolvePair(5, factory, resource, type, style, size);
+        if (shortSeek != DEFAULT_SEEK && (shortSeek.back == longSeek.back
+            || shortSeek.forward == longSeek.forward)) shortSeek = viewerIcons(5);
+        return;
+      }
+    } catch (Exception | LinkageError e) {
+      mod.trace("Seek icon provider unavailable: " + e.getClass().getSimpleName());
+    }
+    longSeek = viewerIcons(10);
+    shortSeek = viewerIcons(5);
+  }
+
+  private SeekIcons viewerIcons(int seconds) {
+    String[][] pairs = {
+      {"fb_ic_skip_backward_" + seconds + "_24", "fb_ic_skip_forward_" + seconds + "_24"},
+      {"ic_replay_" + seconds, "ic_forward_" + seconds},
+      {"ic_rewind_" + seconds, "ic_forward_" + seconds}
+    };
+    for (String[] pair : pairs) {
+      try {
+        int back = context.getResources().getIdentifier(pair[0], "drawable", context.getPackageName());
+        int forward = context.getResources().getIdentifier(pair[1], "drawable", context.getPackageName());
+        SeekIcons result = checkedIcons(back, forward);
+        if (result != null) return result;
+      } catch (RuntimeException ignored) {
+        // Some APK splits omit the drawable for this configuration.
+      }
+    }
+    mod.trace("Using Android seek icons for " + seconds + "s");
+    return DEFAULT_SEEK;
   }
 
   void start() {
@@ -321,8 +381,8 @@ final class MediaBridge {
     // Legacy SystemUI fills inner left/right, then outer left/right. Distinct
     // rewind and forward icons belong next to Play; video navigation stays outside.
     if (playback.seek != null && playback.position != null) {
-      state.addCustomAction("fbbg.back", "−" + seconds + " giây", seconds == 5 ? android.R.drawable.ic_media_rew : rewindIcon);
-      state.addCustomAction("fbbg.forward", "+" + seconds + " giây", seconds == 5 ? android.R.drawable.ic_media_ff : forwardIcon);
+      state.addCustomAction("fbbg.back", "−" + seconds + " giây", icons(seconds).back);
+      state.addCustomAction("fbbg.forward", "+" + seconds + " giây", icons(seconds).forward);
     }
     if (playback.next.showNavigation()) {
       state.addCustomAction("fbbg.previous", previousLabel(), android.R.drawable.ic_media_previous);
@@ -472,7 +532,7 @@ final class MediaBridge {
                 .build());
       if (playback.seek != null)
         b.addAction(
-            new Notification.Action.Builder(seconds == 5 ? android.R.drawable.ic_media_rew : rewindIcon, "−" + seconds + " giây", command("back", 1)).build());
+            new Notification.Action.Builder(icons(seconds).back, "−" + seconds + " giây", command("back", 1)).build());
       b.addAction(
           new Notification.Action.Builder(
                   playback.isPlaying()
@@ -483,7 +543,7 @@ final class MediaBridge {
               .build());
       if (playback.seek != null)
         b.addAction(
-            new Notification.Action.Builder(seconds == 5 ? android.R.drawable.ic_media_ff : forwardIcon, "+" + seconds + " giây", command("next", 3)).build());
+            new Notification.Action.Builder(icons(seconds).forward, "+" + seconds + " giây", command("next", 3)).build());
       if (hasNavigation)
         b.addAction(
             new Notification.Action.Builder(
