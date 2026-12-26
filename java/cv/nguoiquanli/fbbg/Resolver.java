@@ -6,7 +6,7 @@ import java.util.*;
 
 /** Resolves bytecode semantics on the installed APK. No version-name or obfuscated-name table. */
 public final class Resolver {
-  public static final String REV = "fbbg-seek-v4";
+  public static final String REV = "fbbg-dynamic-icons-v5";
   static final String VPP = "com.facebook.video.engine.api.VideoPlayerParams";
   static final String MEDIA = "com.facebook.graphql.model.GraphQLMedia";
   static final String BASE = "com.facebook.graphql.modelutil.BaseModelWithTree";
@@ -61,7 +61,7 @@ public final class Resolver {
   }
 
   static final String[] ANCHORS = {
-    "SKIP_BACKWARD_10",
+    "SKIP_BACKWARD_10", "fbicon_get_drawable",
     "FbGrootPlayer.pause",
     "FbGrootPlayer.play",
     "FbGrootPlayer.attachPlayerViewInternal",
@@ -190,6 +190,7 @@ public final class Resolver {
     put(p, "videoId", semanticField(d, VPP, "videoId", "Ljava/lang/String;"));
     put(p, "durationField", semanticField(d, VPP, "videoDurationMs", "I"));
     optional(p, "controls", () -> controls(d, p, pause));
+    optional(p, "dynamicIcons", () -> dynamicIcons(d, p));
     optional(p, "seekIcons", () -> seekIcons(d, p));
     optional(p, "origin", () -> origin(d, p, pause));
     optional(p, "metadata", () -> metadata(d, p));
@@ -422,6 +423,28 @@ public final class Resolver {
           candidates.add(m);
       if (candidates.size() == 1) put(p, "speedSetter", candidates.get(0));
     }
+  }
+
+  // Resolve the application icon loader even if the notification service was repackaged.
+  static void dynamicIcons(DexIndex d, Properties p) {
+    Set<String> enums = new HashSet<>();
+    for (DexIndex.Method init : d.findString("SKIP_BACKWARD_10")) {
+      if (!init.name.equals("<clinit>")) continue;
+      Set<String> names = d.code(init).strings;
+      if (names.contains("SKIP_BACKWARD_5") && names.contains("SKIP_FORWARD_5"))
+        enums.add(init.owner);
+    }
+    List<DexIndex.Method> loaders = new ArrayList<>();
+    for (DexIndex.Method m : d.findString("fbicon_get_drawable")) {
+      if (inst(m) && m.params.size() == 5
+          && m.params.get(0).equals("Landroid/content/Context;")
+          && m.params.get(1).equals("Lcom/facebook/auth/usersession/FbUserSession;")
+          && m.returns.equals("Landroid/graphics/drawable/Drawable;")
+          && d.code(m).calls.stream().anyMatch(r -> r.name.equals("getResourceId")))
+        loaders.add(m);
+    }
+    put(p, "dynamicIconLoader", only(loaders, "dynamic icon loader"));
+    p.setProperty("dynamicIconType", only(enums, "seek glyph enum"));
   }
 
   // The notification builder uses the same icon enum in direct and wrapped drawable calls.
