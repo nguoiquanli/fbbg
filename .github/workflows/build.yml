@@ -75,10 +75,11 @@ jobs:
           tag="${manifest[1]}-$version"
           title="$label $version"
           printf '%s\n' '## Changes' '' \
-            '- Restore earlier playback handoff during Reels swipes to reduce overlapping audio.' \
-            '- Avoid pausing upcoming feed videos while the viewer is still scrolling.' \
-            '- Seek by 5 seconds on videos under 30 seconds and 10 seconds otherwise.' \
-            '- Lower the letter in the Facebook notification icon slightly.' '' > "$RUNNER_TEMP/changes.md"
+            '- Keep playback running when closing Share or More options in the News Feed viewer. Reduce unexpected pauses when swiping to the next video.' \
+            '- Retry video quality restoration after returning from background playback, respecting Data Saver.' \
+            '- Correct the in-app seek buttons when longer videos are assigned a 5-second step. Media controls use 5 seconds below 30 seconds and 10 seconds from 30 seconds onward.' \
+            '- Bundle Facebook seek icons for both intervals and remove runtime icon discovery and debug ZIP exports.' \
+            '' 'Some Android media panels only accept icons from the playback app. They may show plain arrows for 5-second seeks. No SystemUI hook is required.' '' > "$RUNNER_TEMP/changes.md"
           release_apk=build/FacebookBackgroundPlayback.apk
           debug_apk=build/FacebookBackgroundPlayback-debug.apk
           release_sha=$(sha256sum "$release_apk" | cut -d ' ' -f 1)

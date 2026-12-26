@@ -61,7 +61,7 @@ unzip -tq "$work/signed.apk"
 "$tools/aapt2" dump badging "$work/signed.apk" > "$work/badging"
 grep -F "application-icon-" "$work/badging"
 grep -F "package: name='cv.nguoiquanli.fbbg' versionCode='2147483647'" "$work/badging"
-for entry in classes.dex assets/facebook589.properties assets/default-cover.png res/drawable/app_icon.png META-INF/xposed/{java_init.list,scope.list,module.prop}; do
+for entry in classes.dex assets/facebook589.properties assets/default-cover.png res/drawable/app_icon.png res/drawable/seek_{backward,forward}{,_5,_10}.png META-INF/xposed/{java_init.list,scope.list,module.prop}; do
     unzip -p "$work/signed.apk" "$entry" > "$work/check"
     test -s "$work/check"
 done

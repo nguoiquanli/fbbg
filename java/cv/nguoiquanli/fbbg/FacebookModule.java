@@ -47,10 +47,14 @@ public final class FacebookModule extends XposedModule {
     }
 
     Object proceed() throws Throwable {
+      return proceed(null);
+    }
+
+    Object proceed(Object[] args) throws Throwable {
       if (proceeded) throw new IllegalStateException("Double proceed");
       proceeded = true;
       try {
-        return result = chain.proceed();
+        return result = args == null ? chain.proceed() : chain.proceed(args);
       } catch (Throwable t) {
         nativeError = t;
         throw t;
@@ -272,12 +276,42 @@ public final class FacebookModule extends XposedModule {
     }
   }
 
+  // Bind the step to the layout being rendered, never to a preloaded or previous player.
+  private void installSeekStep(Reflect r) throws Exception {
+    Field model = r.field("seekModel");
+    Method duration = r.method("seekDuration");
+    ThreadLocal<Object> layout = new ThreadLocal<>();
+    hookSafe(r.method("seekLayout"), call -> {
+      Object previous = layout.get();
+      layout.set(call.receiver());
+      try {
+        return call.proceed();
+      } finally {
+        if (previous == null) layout.remove();
+        else layout.set(previous);
+      }
+    });
+    hookSafe(r.method("seekBuilder"), call -> {
+      Object owner = layout.get();
+      if (owner == null || !Integer.valueOf(5000).equals(call.arg(4))) return call.proceed();
+      Object video = model.get(owner);
+      Integer ms = video == null ? null : (Integer) duration.invoke(null, video);
+      if (ms == null || ms < 30000) return call.proceed();
+      Object[] args = call.chain.getArgs().toArray();
+      args[4] = 10000;
+      trace("Correcting viewer seek step to 10s, duration=" + ms);
+      return call.proceed(args);
+    });
+  }
+
   void install(Properties plan) {
     int before = handles.size();
     try {
       Reflect r = new Reflect(loader, plan);
       playback = new Playback(this, r, app);
       playback.install(r);
+      if ("resolved".equals(plan.getProperty("seekStep.status")))
+        optional("seek_step", () -> installSeekStep(r));
       if ("resolved".equals(plan.getProperty("reelsSurface.status")))
         optional("reels_surface", () -> playback.next.installSurface(r));
       optional("notification", () -> playback.bridge = new MediaBridge(this, playback, r));

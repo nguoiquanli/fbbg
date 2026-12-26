@@ -5,8 +5,7 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.*;
 import android.graphics.Bitmap;
-import android.graphics.drawable.Drawable;
-import java.lang.ref.WeakReference;
+import android.graphics.drawable.Icon;
 import android.media.*;
 import android.media.session.*;
 import android.os.*;
@@ -30,7 +29,6 @@ final class MediaBridge {
   Service nativeOwner;
   long requestedAt, retryAt;
   String lastMetadata = "", lastNotification = "", sessionTarget = "";
-  final Reflect plan;
   final Bitmap fallbackCover;
   final Artwork artwork =
       new Artwork(
@@ -43,7 +41,6 @@ final class MediaBridge {
   MediaBridge(FacebookModule mod, Playback p, Reflect r) throws Exception {
     this.mod = mod;
     fallbackCover = makeCover();
-    plan = r;
     playback = p;
     context = p.context;
     serviceClass = Class.forName(Resolver.SERVICE, false, r.loader);
@@ -128,7 +125,6 @@ final class MediaBridge {
           }
           return result;
         });
-    installDynamicIcons();
   }
 
   static Method inherited(Class<?> c, String n, Class<?>... p) throws Exception {
@@ -174,480 +170,72 @@ final class MediaBridge {
     }
   }
 
-  private static final class SeekIcons {
-    final int back, forward;
-
-    SeekIcons(int back, int forward) {
-      this.back = back;
-      this.forward = forward;
-    }
-  }
-
-  private static final SeekIcons DEFAULT_SEEK =
-      new SeekIcons(android.R.drawable.ic_media_rew, android.R.drawable.ic_media_ff);
-  private SeekIcons shortSeek = DEFAULT_SEEK, longSeek = DEFAULT_SEEK;
-
-  private SeekIcons icons(int seconds) {
-    return seconds == 5 ? shortSeek : longSeek;
-  }
-
-  private Object icon(Class<?> type, String name) throws NoSuchFieldException {
-    if (type.isEnum())
-      for (Object value : type.getEnumConstants())
-        if (name.equals(((Enum<?>) value).name())) return value;
-    throw new NoSuchFieldException(name);
-  }
-
-  private Method resourceMethod(Object factory, Class<?> type, Object style, Object size)
-      throws Exception {
-    if (plan.plan.containsKey("iconResource")) return plan.method("iconResource");
-    for (Method method : factory.getClass().getDeclaredMethods()) {
-      if (!method.getName().equals("getResourceId") || method.getReturnType() != int.class)
-        continue;
-      Class<?>[] args = method.getParameterTypes();
-      if (args.length == 4 && args[0] == Context.class && args[1].isAssignableFrom(type)
-          && args[2].isInstance(style) && args[3].isInstance(size)) {
-        method.setAccessible(true);
-        return method;
-      }
-    }
-    throw new NoSuchMethodException("getResourceId");
-  }
-
-  private SeekIcons checkedIcons(int back, int forward) {
-    if (back == 0 || forward == 0 || back == forward) return null;
-    if (context.getDrawable(back) == null || context.getDrawable(forward) == null) return null;
-    return new SeekIcons(back, forward);
-  }
-
-  private SeekIcons resolvePair(int seconds, Object factory, Method resource, Class<?> type,
-      Object style, Object size) {
-    try {
-      int back = (Integer) resource.invoke(factory, context,
-          icon(type, "SKIP_BACKWARD_" + seconds), style, size);
-      int forward = (Integer) resource.invoke(factory, context,
-          icon(type, "SKIP_FORWARD_" + seconds), style, size);
-      mod.trace("Seek factory " + seconds + "s raw=" + Integer.toHexString(back)
-          + "/" + Integer.toHexString(forward));
-      SeekIcons pair = checkedIcons(back, forward);
-      if (pair != null) {
-        mod.trace("Facebook seek " + seconds + "s: " + Integer.toHexString(back)
-            + "/" + Integer.toHexString(forward));
-        return pair;
-      }
-    } catch (Exception | LinkageError e) {
-      mod.trace("Facebook seek " + seconds + "s unavailable: " + e.getClass().getSimpleName());
-    }
-    return viewerIcons(seconds);
-  }
-
-  private android.graphics.drawable.Icon backFive, forwardFive;
-
-  // Observe the first real Facebook icon request. Do not retain an Activity or a user session.
-  private Method dynamicLoader;
-  private Class<?> glyphType;
-  private volatile WeakReference<Object> provider = new WeakReference<>(null);
-  private volatile WeakReference<Object> user = new WeakReference<>(null);
-  private volatile Class<?> sizeType, styleType;
-  private long nextIconAttempt;
-  private FiveRequest pendingFive;
-
-  private void installDynamicIcons() {
-    try {
-      if (plan.plan.containsKey("dynamicIconLoader")) {
-        dynamicLoader = plan.method("dynamicIconLoader");
-        glyphType = Class.forName(plan.plan.getProperty("dynamicIconType"), false, plan.loader);
-      } else if (plan.plan.containsKey("iconResource")) {
-        // The bundled v589 plan predates dynamic icon discovery.
-        Method resource = plan.method("iconResource");
-        Class<?>[] r = resource.getParameterTypes();
-        glyphType = plan.field("iconBack").getDeclaringClass();
-        for (Method m : resource.getDeclaringClass().getDeclaredMethods()) {
-          Class<?>[] a = m.getParameterTypes();
-          if (!Modifier.isStatic(m.getModifiers()) && m.getReturnType() == Drawable.class
-              && a.length == 5 && a[0] == Context.class
-              && a[1].getName().equals("com.facebook.auth.usersession.FbUserSession")
-              && a[2] == r[1] && a[3] == r[3] && a[4] == r[2]) {
-            dynamicLoader = m;
-            break;
-          }
-        }
-      }
-      if (dynamicLoader == null) {
-        mod.trace("Dynamic seek unavailable: " + plan.plan.getProperty("dynamicIcons.status"));
-        return;
-      }
-      mod.hookSafe(dynamicLoader, call -> {
-        Object result = call.proceed();
-        if (provider.get() != null && user.get() != null) return result;
-        if (!glyphType.isInstance(call.arg(2)) || call.arg(1) == null
-            || !(call.arg(3) instanceof Enum<?>) || !(call.arg(4) instanceof Enum<?>)) return result;
-        sizeType = ((Enum<?>) call.arg(3)).getDeclaringClass();
-        styleType = ((Enum<?>) call.arg(4)).getDeclaringClass();
-        user = new WeakReference<>(call.arg(1));
-        provider = new WeakReference<>(call.receiver());
-        main.post(this::requestFive);
-        return result;
-      });
-      mod.trace("Dynamic seek hook installed on " + dynamicLoader.getDeclaringClass().getName());
-    } catch (Exception | LinkageError e) {
-      mod.trace("Dynamic seek hook failed: " + FacebookModule.reason(e));
-    }
-  }
-
-  // One archive per capture quality per process. A delayed provider may upgrade a
-  // session-only archive to a complete one. No video frames or metadata are exported.
-  private int exportedSeek;
-  private boolean scheduledSeek;
-  private void exportSeek(int level, Bitmap left, Bitmap right) {
-    if (!BuildConfig.DIAGNOSTICS || exportedSeek >= level) return;
-    int previous = exportedSeek;
-    try {
-      Bitmap a = left == null ? null : left.copy(Bitmap.Config.ARGB_8888, false);
-      Bitmap b = right == null ? null : right.copy(Bitmap.Config.ARGB_8888, false);
-      if (level > 1 && (a == null || b == null)) return;
-      int[] ids = {shortSeek.back, shortSeek.forward, longSeek.back, longSeek.forward};
-      exportedSeek = level;
-      RunLog.exportSeek(mod, context, level == 3 ? "dynamic" : level == 2 ? "candidate" : "session",
-          ids, a, b, () -> {
-            if (exportedSeek == level) exportedSeek = previous;
-            scheduledSeek = false;
-          });
-    } catch (RuntimeException e) {
-      exportedSeek = previous;
-      mod.trace("Seek capture failed: " + FacebookModule.reason(e));
-    }
-  }
-
-  private void requestFive() {
-    if (session == null || service == null || pendingFive != null || backFive != null
-        || (seekSeconds() != 5 && !(BuildConfig.DIAGNOSTICS && exportedSeek < 3))
-        || SystemClock.elapsedRealtime() < nextIconAttempt) return;
-    Object factory = provider.get(), account = user.get();
-    if (factory == null || account == null) return;
-    nextIconAttempt = SystemClock.elapsedRealtime() + 30000;
-    try {
-      Object size = icon(sizeType, "SIZE_24"), style = icon(styleType, "FILLED");
-      Object left = icon(glyphType, "SKIP_BACKWARD_5"), right = icon(glyphType, "SKIP_FORWARD_5");
-      // Some builds expose an ordinary resource ID as well as a network drawable.
-      try {
-        Method resource = resourceMethod(factory, glyphType, style, size);
-        int a = (Integer) resource.invoke(factory, context, left, style, size);
-        int b = (Integer) resource.invoke(factory, context, right, style, size);
-        mod.trace("Dynamic 5s resource IDs " + Integer.toHexString(a) + "/" + Integer.toHexString(b));
-        if (a != longSeek.back && b != longSeek.forward && checkedIcons(a, b) != null
-            && portableArrow(a) && portableArrow(b)) {
-          shortSeek = new SeekIcons(a, b);
-          if (BuildConfig.DIAGNOSTICS) exportSeek(1, null, null);
-          lastNotification = "";
-          return;
-        }
-      } catch (Exception | LinkageError ignored) {
-        // A drawable can still be loaded without a resource ID.
-      }
-      Drawable back = (Drawable) dynamicLoader.invoke(factory, context, account, left, size, style);
-      Drawable forward = (Drawable) dynamicLoader.invoke(factory, context, account, right, size, style);
-      if (back == null || forward == null || back == forward)
-        throw new IllegalStateException("Missing 5s drawable pair");
-      pendingFive = new FiveRequest(back, forward);
-      mod.trace("Dynamic 5s requested: " + back.getClass().getName());
-      main.post(pendingFive);
-    } catch (Exception | LinkageError e) {
-      mod.trace("Dynamic 5s request failed: " + FacebookModule.reason(e));
-    }
-  }
-
-  // Drawing once starts Facebook's network drawable. Wait for both directions before publishing.
-  private final class FiveRequest implements Drawable.Callback, Runnable {
-    final Drawable[] pair;
-    final int px = Math.max(1, Math.min(192, Math.round(24 * context.getResources().getDisplayMetrics().density)));
-    final Bitmap[] images = new Bitmap[2];
-    final long deadline = SystemClock.uptimeMillis() + 12000;
-    final int[] pixels = new int[px * px];
-
-    FiveRequest(Drawable back, Drawable forward) {
-      pair = new Drawable[] {back, forward};
-    }
-
-    public void invalidateDrawable(Drawable who) {
-      main.removeCallbacks(this);
-      main.postDelayed(this, 50);
-    }
-
-    public void scheduleDrawable(Drawable who, Runnable what, long when) {
-      main.postAtTime(what, this, when);
-    }
-
-    public void unscheduleDrawable(Drawable who, Runnable what) {
-      main.removeCallbacks(what, this);
-    }
-
-    void close() {
-      main.removeCallbacks(this);
-      main.removeCallbacksAndMessages(this);
-      for (Drawable d : pair) if (d.getCallback() == this) d.setCallback(null);
-      if (pendingFive == this) pendingFive = null;
-    }
-
-    boolean render(int i) {
-      Drawable d = pair[i];
-      if (images[i] == null) {
-        images[i] = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
-        if (d.getCallback() == null) d.setCallback(this);
-      }
-      Bitmap bitmap = images[i];
-      bitmap.eraseColor(0);
-      android.graphics.Rect old = d.copyBounds();
-      try {
-        d.setBounds(0, 0, px, px);
-        d.draw(new android.graphics.Canvas(bitmap));
-      } finally {
-        d.setBounds(old);
-      }
-      bitmap.getPixels(pixels, 0, px, 0, 0, px, px);
-      int ink = 0;
-      for (int pixel : pixels) if ((pixel >>> 24) > 32) ink++;
-      return ink > pixels.length / 100 && ink < pixels.length * 9 / 10;
-    }
-
-    private boolean hasCenterInk(Bitmap bitmap) {
-      int ink = 0;
-      for (int y = px * 3 / 8; y < px * 5 / 8; y++)
-        for (int x = px * 3 / 8; x < px * 5 / 8; x++)
-          if ((bitmap.getPixel(x, y) >>> 24) > 32) ink++;
-      return ink >= Math.max(1, px * px / 500);
-    }
-
-    public void run() {
-      if (pendingFive != this) return;
-      if (session == null || service == null || SystemClock.uptimeMillis() >= deadline) {
-        mod.trace("Dynamic 5s timed out");
-        close();
-        return;
-      }
-      try {
-        boolean left = render(0), right = render(1);
-        if (!left || !right || images[0].sameAs(images[1])) {
-          main.removeCallbacks(this);
-          main.postDelayed(this, 350);
-          return;
-        }
-        if (!hasCenterInk(images[0]) || !hasCenterInk(images[1])) {
-          if (BuildConfig.DIAGNOSTICS) exportSeek(2, images[0], images[1]);
-          main.removeCallbacks(this);
-          main.postDelayed(this, 350);
-          return;
-        }
-        if (BuildConfig.DIAGNOSTICS) exportSeek(3, images[0], images[1]);
-        mod.trace("5s pair has visible center marks");
-        close();
-        android.graphics.drawable.Icon back = android.graphics.drawable.Icon.createWithBitmap(images[0]);
-        forwardFive = android.graphics.drawable.Icon.createWithBitmap(images[1]);
-        backFive = back;
-        mod.trace("Dynamic 5s bitmap pair ready for notification");
-        publishFiveImages(images[0], images[1]);
-        lastNotification = "";
-        if (seekSeconds() == 5) update();
-      } catch (RuntimeException | LinkageError e) {
-        close();
-        mod.trace("Dynamic 5s render failed: " + FacebookModule.reason(e));
-      }
-    }
-  }
-
-  // Legacy controllers require a nonzero drawable ID. Media3 also understands the
-  // semantic skip interval and an optional content URI supplied by the host app.
   private static final String BUTTON_EXTRA = "androidx.media3.session.EXTRAS_KEY_COMMAND_BUTTON_";
-  private static final int SKIP_BACK_5 = 57435, SKIP_FORWARD_5 = 57432;
-  private android.net.Uri[] fiveUris;
+  private final Icon[] seekImages = new Icon[4];
+  private final int[] sessionIds = new int[4];
 
-  private PlaybackState.CustomAction fiveAction(boolean back) {
-    Bundle extras = new Bundle();
-    extras.putInt(BUTTON_EXTRA + "ICON_COMPAT", back ? SKIP_BACK_5 : SKIP_FORWARD_5);
-    if (fiveUris != null)
-      extras.putString(BUTTON_EXTRA + "ICON_URI_COMPAT", fiveUris[back ? 0 : 1].toString());
-    return new PlaybackState.CustomAction.Builder(back ? "fbbg.back.5" : "fbbg.forward.5",
-        back ? "−5 giây" : "+5 giây", back ? shortSeek.back : shortSeek.forward)
-        .setExtras(extras).build();
+  private static String imageName(int seconds, boolean back) {
+    return (back ? "seek_backward" : "seek_forward") + (seconds == 0 ? "" : "_" + seconds);
   }
 
-  private void publishFiveImages(Bitmap left, Bitmap right) {
-    final MediaSession owner = session;
-    final String pkg = context.getPackageName();
-    final String authority = pkg + ".hatch.files";
-    new Thread(() -> {
-      android.net.Uri[] pair = new android.net.Uri[2];
-      try {
-        android.content.pm.ProviderInfo info =
-            context.getPackageManager().resolveContentProvider(authority, 0);
-        if (info == null || !pkg.equals(info.packageName) || info.exported
-            || !info.grantUriPermissions || info.applicationInfo.uid != android.os.Process.myUid())
-          throw new IllegalStateException("Host file provider unavailable");
-        // Both supported APKs declare this exact cache-path on their AndroidX FileProvider.
-        java.io.File dir = new java.io.File(context.getCacheDir(), "hatch_media/fbbg");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("No icon cache");
-        for (int i = 0; i < 2; i++) {
-          String name = i == 0 ? "back5.png" : "forward5.png";
-          java.io.File file = new java.io.File(dir, name);
-          android.util.AtomicFile atomic = new android.util.AtomicFile(file);
-          java.io.FileOutputStream stream = atomic.startWrite();
-          try {
-            if (!(i == 0 ? left : right).compress(Bitmap.CompressFormat.PNG, 100, stream))
-              throw new java.io.IOException("Icon encoding failed");
-            atomic.finishWrite(stream);
-          } catch (Exception e) {
-            atomic.failWrite(stream);
-            throw e;
-          }
-          android.net.Uri uri = new android.net.Uri.Builder().scheme("content").authority(authority)
-              .appendPath("hatch_media").appendPath("fbbg").appendPath(name).build();
-          try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
-            if (fd == null || fd.getStatSize() != file.length() || file.length() == 0)
-              throw new java.io.IOException("Icon URI unavailable");
-          }
-          pair[i] = uri;
-        }
-        main.post(() -> {
-          if (session != owner || service == null) return;
-          try {
-            for (android.net.Uri uri : pair)
-              context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            fiveUris = pair;
-            mod.trace("5s Media3 icon URIs verified and granted");
-            if (seekSeconds() == 5) update();
-          } catch (RuntimeException e) {
-            revokeFive(pair);
-            mod.trace("5s Media3 grant failed: " + FacebookModule.reason(e));
-          }
-        });
-      } catch (Exception e) {
-        mod.trace("5s Media3 icons unavailable: " + FacebookModule.reason(e));
-      }
-    }, "FBBg-SeekIcons").start();
-  }
-
-  private void revokeFive(android.net.Uri[] pair) {
-    if (pair == null) return;
-    for (android.net.Uri uri : pair) {
-      try {
-        context.revokeUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-      } catch (RuntimeException ignored) {
-      }
-    }
-    fiveUris = null;
-  }
-
-  private android.graphics.drawable.Icon notificationSeek(int seconds, boolean back) {
-    if (seconds == 5 && backFive != null && forwardFive != null)
-      return back ? backFive : forwardFive;
-    int id = back ? icons(seconds).back : icons(seconds).forward;
-    return android.graphics.drawable.Icon.createWithResource(
-        (id >>> 24) == 1 ? "android" : context.getPackageName(), id);
-  }
-
-  // Split APKs use drawable, drawable.2 and drawable.4. A renamed app may retain
-  // the original package in its compiled resource table.
-  private SeekIcons namedPair(String left, String right, String type) {
-    android.content.res.Resources res = context.getResources();
-    for (String pkg : new String[] {context.getPackageName(), "com.facebook.katana"}) {
-      try {
-        int back = res.getIdentifier(left, type, pkg);
-        int forward = res.getIdentifier(right, type, pkg);
-        SeekIcons result = checkedIcons(back, forward);
-        if (result != null) {
-          mod.trace("Seek resources " + res.getResourceName(back) + " / " + res.getResourceName(forward));
-          return result;
-        }
-      } catch (RuntimeException ignored) {
-        // A configuration split can be absent.
-      }
+  private Icon embedded(int seconds, boolean back) {
+    String path = "res/drawable/" + imageName(seconds, back) + ".png";
+    try (java.util.zip.ZipFile apk = new java.util.zip.ZipFile(mod.getModuleApplicationInfo().sourceDir);
+         java.io.InputStream stream = apk.getInputStream(apk.getEntry(path))) {
+      Bitmap bitmap = android.graphics.BitmapFactory.decodeStream(stream);
+      if (bitmap != null) return Icon.createWithBitmap(bitmap);
+    } catch (Exception unavailable) {
+      mod.trace("Cannot read " + path);
     }
     return null;
   }
 
-  private SeekIcons numberedPair(int seconds) {
-    SeekIcons pair = namedPair("__static_fb_ic_refresh_left_" + seconds + "_filled_24",
-        "__static_fb_ic_refresh_right_" + seconds + "_filled_24", "drawable");
-    if (pair != null) return pair;
-    return namedPair("facebook_media_ui_refresh_left_" + seconds + "_default_24",
-        "facebook_media_ui_refresh_right_" + seconds + "_default_24", "drawable.4");
-  }
-
-  void loadIcons() {
-    if (service == null) return;
-    longSeek = numberedPair(10);
-    shortSeek = numberedPair(5);
-    mod.trace("Seek resolver: " + plan.plan.getProperty("seekIcons.status",
-        plan.plan.containsKey("iconFactory") ? "bundled" : "unavailable"));
+  // PlaybackState IDs belong to the session owner. Validate only the fixed ID
+  // for this version, since another Facebook build can reuse it for unrelated art.
+  private int hostId(int seconds, boolean back, String version) {
+    int id = 0;
+    if (seconds == 10) id = back ? 0x7f080001 : 0x7f080000;
+    else if (version.startsWith("584.")) id = back ? 0x7f191018 : 0x7f191020;
+    else if (version.startsWith("589.")) id = back ? 0x7f191037 : 0x7f19103f;
+    else if (version.startsWith("591.")) id = back ? 0x7f191038 : 0x7f191040;
+    String side = back ? "left" : "right";
+    String expected = seconds == 10 ? "__static_fb_ic_refresh_" + side + "_10_filled_24"
+        : "fb_ic_refresh_" + side + "_outline_24";
     try {
-      if (plan.plan.containsKey("iconFactory")) {
-        Object factory =
-            plan.method("iconFactory").invoke(null, plan.field("iconProvider").get(service));
-        // The CRC-matched v589 plan already records the 10-second enum field.
-        Class<?> type = plan.plan.containsKey("seekIconType")
-            ? Class.forName(plan.plan.getProperty("seekIconType"), false, plan.loader)
-            : plan.field("iconBack").getDeclaringClass();
-        Object size = plan.field("iconSize").get(null), style = plan.field("iconStyle").get(null);
-        Method resource = resourceMethod(factory, type, style, size);
-        if (longSeek == null) longSeek = resolvePair(10, factory, resource, type, style, size);
-        if (shortSeek == null) shortSeek = resolvePair(5, factory, resource, type, style, size);
-      }
-    } catch (Exception | LinkageError e) {
-      mod.trace("Seek icon provider unavailable: " + e.getClass().getSimpleName());
-    }
-    if (longSeek == null) longSeek = viewerIcons(10);
-    if (shortSeek == null) shortSeek = viewerIcons(5);
-    if (shortSeek != DEFAULT_SEEK
-        && (shortSeek.back == longSeek.back || shortSeek.forward == longSeek.forward))
-      shortSeek = shortArrows();
-    mod.trace("Session seek IDs 10s=" + Integer.toHexString(longSeek.back) + "/"
-        + Integer.toHexString(longSeek.forward) + " 5s=" + Integer.toHexString(shortSeek.back)
-        + "/" + Integer.toHexString(shortSeek.forward));
+      if (id != 0 && expected.equals(context.getResources().getResourceEntryName(id))) return id;
+    } catch (android.content.res.Resources.NotFoundException ignored) {}
+    return back ? android.R.drawable.ic_media_rew : android.R.drawable.ic_media_ff;
   }
 
-  // SystemUI loads session resource IDs outside Facebook. AppRedrawableDrawable
-  // XML can inflate inside Facebook yet fail for just one direction in SystemUI.
-  private boolean portableArrow(int id) {
-    android.util.TypedValue value = new android.util.TypedValue();
+  private void loadIcons() {
+    if (seekImages[0] != null) return;
+    String version = "";
     try {
-      context.getResources().getValue(id, value, true);
-      if (value.string == null) return false;
-      String path = value.string.toString();
-      return path.endsWith(".png") || path.endsWith(".webp");
-    } catch (android.content.res.Resources.NotFoundException e) {
-      return false;
+      version = String.valueOf(context.getPackageManager()
+          .getPackageInfo(context.getPackageName(), 0).versionName);
+    } catch (PackageManager.NameNotFoundException ignored) {}
+    for (int i = 0; i < 4; i++) {
+      int seconds = i < 2 ? 5 : 10;
+      boolean back = i % 2 == 0;
+      sessionIds[i] = hostId(seconds, back, version);
+      Icon image = embedded(seconds, back);
+      if (image == null) image = embedded(0, back);
+      seekImages[i] = image != null ? image : Icon.createWithResource(context, sessionIds[i]);
     }
   }
 
-  private SeekIcons shortArrows() {
-    for (String suffix : new String[] {"outline_24", "filled_20", "outline_20"}) {
-      SeekIcons pair = namedPair("fb_ic_refresh_left_" + suffix,
-          "fb_ic_refresh_right_" + suffix, "drawable.2");
-      if (pair != null && portableArrow(pair.back) && portableArrow(pair.forward)
-          && (longSeek == null || (pair.back != longSeek.back && pair.forward != longSeek.forward))) {
-        mod.trace("5s session arrow pair " + suffix);
-        return pair;
-      }
-    }
-    mod.trace("No portable Facebook 5s arrow pair");
-    return DEFAULT_SEEK;
+  private Icon notificationSeek(int seconds, boolean back) {
+    return seekImages[(seconds == 5 ? 0 : 2) + (back ? 0 : 1)];
   }
 
-  private SeekIcons viewerIcons(int seconds) {
-    String[][] pairs = {
-      {"fb_ic_skip_backward_" + seconds + "_24", "fb_ic_skip_forward_" + seconds + "_24"},
-      {"ic_replay_" + seconds, "ic_forward_" + seconds},
-      {"ic_rewind_" + seconds, "ic_forward_" + seconds}
-    };
-    for (String[] pair : pairs) {
-      SeekIcons result = namedPair(pair[0], pair[1], "drawable");
-      if (result != null) return result;
-    }
-    if (seconds == 5) return shortArrows();
-    SeekIcons arrows = namedPair("fb_ic_refresh_left_filled_24", "fb_ic_refresh_right_filled_24", "drawable.2");
-    if (arrows != null) return arrows;
-    mod.trace("Using Android seek icons for " + seconds + "s");
-    return DEFAULT_SEEK;
+  private PlaybackState.CustomAction seekAction(int seconds, boolean back) {
+    Bundle extras = new Bundle();
+    if (seconds == 5) extras.putInt(BUTTON_EXTRA + "ICON_COMPAT", back ? 57435 : 57432);
+    extras.putString(BUTTON_EXTRA + "ICON_URI_COMPAT",
+        "android.resource://cv.nguoiquanli.fbbg/drawable/" + imageName(seconds, back));
+    String key = (back ? "fbbg.back" : "fbbg.forward") + (seconds == 5 ? ".5" : "");
+    return new PlaybackState.CustomAction.Builder(key, (back ? "−" : "+") + seconds + " giây",
+        sessionIds[(seconds == 5 ? 0 : 2) + (back ? 0 : 1)]).setExtras(extras).build();
   }
 
   void start() {
@@ -735,11 +323,6 @@ final class MediaBridge {
     if (session == null) return;
     if (!playback.syncIdentity()) return;
     int seconds = seekSeconds();
-    if (BuildConfig.DIAGNOSTICS && !scheduledSeek) {
-      scheduledSeek = true;
-      main.postDelayed(() -> exportSeek(1, null, null), 15000);
-    }
-    if (seconds == 5 || (BuildConfig.DIAGNOSTICS && exportedSeek < 3)) requestFive();
     boolean playing = playback.isPlaying();
     long actions =
         PlaybackState.ACTION_PLAY
@@ -755,13 +338,8 @@ final class MediaBridge {
     // Legacy SystemUI fills inner left/right, then outer left/right. Distinct
     // rewind and forward icons belong next to Play; video navigation stays outside.
     if (playback.seek != null && playback.position != null) {
-      if (seconds == 5) {
-        state.addCustomAction(fiveAction(true));
-        state.addCustomAction(fiveAction(false));
-      } else {
-        state.addCustomAction("fbbg.back", "−10 giây", longSeek.back);
-        state.addCustomAction("fbbg.forward", "+10 giây", longSeek.forward);
-      }
+      state.addCustomAction(seekAction(seconds, true));
+      state.addCustomAction(seekAction(seconds, false));
     }
     if (playback.next.showNavigation()) {
       state.addCustomAction("fbbg.previous", previousLabel(), android.R.drawable.ic_media_previous);
@@ -961,12 +539,6 @@ final class MediaBridge {
   }
 
   void dispose(boolean remove) {
-    revokeFive(fiveUris);
-    backFive = forwardFive = null;
-    nextIconAttempt = 0;
-    if (pendingFive != null) {
-      pendingFive.close();
-    }
     artwork.reset();
     if (session != null) {
       session.setActive(false);

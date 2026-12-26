@@ -6,7 +6,7 @@ import java.util.*;
 
 /** Resolves bytecode semantics on the installed APK. No version-name or obfuscated-name table. */
 public final class Resolver {
-  public static final String REV = "fbbg-dynamic-icons-v5";
+  public static final String REV = "fbbg-seek-step-v6";
   static final String VPP = "com.facebook.video.engine.api.VideoPlayerParams";
   static final String MEDIA = "com.facebook.graphql.model.GraphQLMedia";
   static final String BASE = "com.facebook.graphql.modelutil.BaseModelWithTree";
@@ -61,7 +61,7 @@ public final class Resolver {
   }
 
   static final String[] ANCHORS = {
-    "SKIP_BACKWARD_10", "fbicon_get_drawable",
+    "FbShortsVideoControlComponent",
     "FbGrootPlayer.pause",
     "FbGrootPlayer.play",
     "FbGrootPlayer.attachPlayerViewInternal",
@@ -101,10 +101,6 @@ public final class Resolver {
             if (f.type.startsWith("L") || f.type.startsWith("[L"))
               next.add(DexIndex.typeName(f.type.startsWith("[") ? f.type.substring(1) : f.type));
           for (DexIndex.Method m : c.methods) {
-            if (c.name.equals(SERVICE) && m.descriptor.startsWith("(Landroid/os/Bundle;L"))
-              for (DexIndex.MethodRef ref : d.code(m).calls)
-                if (ref.returns.equals("Landroid/graphics/drawable/Drawable;") && ref.params.size() == 3)
-                  next.add(ref.owner);
             if (c.name.equals(MEDIA) || c.name.equals(VPP) || c.name.equals(BASE)) continue;
             if (m.params.size() == 1 && m.returns.equals("V") && m.params.get(0).startsWith("LX/"))
               next.add(DexIndex.typeName(m.params.get(0)));
@@ -190,8 +186,7 @@ public final class Resolver {
     put(p, "videoId", semanticField(d, VPP, "videoId", "Ljava/lang/String;"));
     put(p, "durationField", semanticField(d, VPP, "videoDurationMs", "I"));
     optional(p, "controls", () -> controls(d, p, pause));
-    optional(p, "dynamicIcons", () -> dynamicIcons(d, p));
-    optional(p, "seekIcons", () -> seekIcons(d, p));
+    optional(p, "seekStep", () -> seekStep(d, p));
     optional(p, "origin", () -> origin(d, p, pause));
     optional(p, "metadata", () -> metadata(d, p));
     optional(p, "quality", () -> quality(d, p));
@@ -425,68 +420,35 @@ public final class Resolver {
     }
   }
 
-  // Resolve the application icon loader even if the notification service was repackaged.
-  static void dynamicIcons(DexIndex d, Properties p) {
-    Set<String> enums = new HashSet<>();
-    for (DexIndex.Method init : d.findString("SKIP_BACKWARD_10")) {
-      if (!init.name.equals("<clinit>")) continue;
-      Set<String> names = d.code(init).strings;
-      if (names.contains("SKIP_BACKWARD_5") && names.contains("SKIP_FORWARD_5"))
-        enums.add(init.owner);
+  static void seekStep(DexIndex d, Properties p) {
+    List<DexIndex.Method> builders = new ArrayList<>();
+    for (DexIndex.Method m : d.findString("FbShortsVideoControlComponent"))
+      if ((m.access & 8) != 0 && m.params.size() == 8
+          && m.descriptor.startsWith("(Landroid/graphics/drawable/Drawable;")
+          && m.descriptor.contains(";IZZZ)")
+          && d.code(m).integers.containsAll(Arrays.asList(5000, 30000))) builders.add(m);
+    DexIndex.Method builder = only(builders, "seek controls");
+    List<DexIndex.Method> layouts = new ArrayList<>();
+    for (DexIndex.Method m : local(d, builder.owner))
+      if (inst(m) && m.params.size() == 1 && m.returns.equals(builder.returns)
+          && d.code(m).calls.contains(builder)
+          && d.code(m).integers.containsAll(Arrays.asList(5000, 10000, 30000))) layouts.add(m);
+    DexIndex.Method layout = only(layouts, "seek layout");
+    Set<DexIndex.MethodRef> getters = new HashSet<>();
+    for (DexIndex.Op op : d.code(layout).ops) {
+      DexIndex.MethodRef m = op.method;
+      if ((op.opcode == 0x71 || op.opcode == 0x77) && m != null
+          && m.returns.equals("Ljava/lang/Integer;") && m.params.size() == 1
+          && m.params.get(0).startsWith("LX/")) getters.add(m);
     }
-    List<DexIndex.Method> loaders = new ArrayList<>();
-    for (DexIndex.Method m : d.findString("fbicon_get_drawable")) {
-      if (inst(m) && m.params.size() == 5
-          && m.params.get(0).equals("Landroid/content/Context;")
-          && m.params.get(1).equals("Lcom/facebook/auth/usersession/FbUserSession;")
-          && m.returns.equals("Landroid/graphics/drawable/Drawable;")
-          && d.code(m).calls.stream().anyMatch(r -> r.name.equals("getResourceId")))
-        loaders.add(m);
-    }
-    put(p, "dynamicIconLoader", only(loaders, "dynamic icon loader"));
-    p.setProperty("dynamicIconType", only(enums, "seek glyph enum"));
-  }
-
-  // The notification builder uses the same icon enum in direct and wrapped drawable calls.
-  static void seekIcons(DexIndex d, Properties p) {
-    for (DexIndex.Method action : local(d, SERVICE)) {
-      if (!action.descriptor.startsWith("(Landroid/os/Bundle;L")
-          || action.params.size() != 5 || !action.params.get(4).equals("Z")) continue;
-      String icon = DexIndex.typeName(action.params.get(1));
-      DexIndex.Method init = d.defined(icon, "<clinit>", "()V");
-      if (init == null || !d.code(init).strings.contains("SKIP_BACKWARD_10")) continue;
-      DexIndex.Field provider = null;
-      DexIndex.MethodRef factory = null;
-      for (DexIndex.Op op : d.code(action).ops) {
-        if (op.opcode == 0x54 && op.field != null && op.field.owner.equals(SERVICE))
-          provider = op.field;
-        DexIndex.MethodRef call = op.method;
-        if (provider == null || call == null) continue;
-        if ((op.opcode == 0x71 || op.opcode == 0x77) && call.params.size() == 1
-            && call.returns.equals("Ljava/lang/Object;") && call.params.get(0).startsWith("LX/"))
-          factory = call;
-        if (factory == null || !call.returns.equals("Landroid/graphics/drawable/Drawable;")
-            || !call.descriptor.startsWith("(Landroid/content/Context;")) continue;
-        put(p, "iconProvider", provider);
-        put(p, "iconFactory", factory);
-        p.setProperty("seekIconType", icon);
-        DexIndex.Method source = call.params.size() == 3 ? d.defined(call) : action;
-        if (source == null) continue;
-        List<DexIndex.Field> constants = new ArrayList<>();
-        for (DexIndex.Op item : d.code(source).ops) {
-          if (item.opcode == 0x62 && item.field != null && item.field.type.equals(desc(item.field.owner)))
-            constants.add(item.field);
-          if (item.method != null && item.method.returns.equals("Landroid/graphics/drawable/Drawable;"))
-            break;
-        }
-        int count = constants.size();
-        if (count < 2) continue;
-        put(p, "iconStyle", constants.get(count - 2));
-        put(p, "iconSize", constants.get(count - 1));
-        return;
-      }
-    }
-    throw new IllegalStateException("no notification icon provider");
+    DexIndex.MethodRef getter = only(new ArrayList<>(getters), "seek duration");
+    Set<DexIndex.Field> models = new HashSet<>();
+    for (DexIndex.Field f : d.code(layout).fieldReads)
+      if (f.owner.equals(layout.owner) && f.type.equals(getter.params.get(0))) models.add(f);
+    put(p, "seekModel", only(new ArrayList<>(models), "seek model"));
+    put(p, "seekDuration", getter);
+    put(p, "seekLayout", layout);
+    put(p, "seekBuilder", builder);
   }
 
   static void metadata(DexIndex d, Properties p) {
@@ -1011,3 +973,4 @@ public final class Resolver {
     put(p, "qualityPrefRead", read);
   }
 }
+
