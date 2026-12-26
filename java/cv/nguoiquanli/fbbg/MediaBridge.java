@@ -295,9 +295,34 @@ final class MediaBridge {
     }
   }
 
+  // One archive per capture quality per process. A delayed provider may upgrade a
+  // session-only archive to a complete one. No video frames or metadata are exported.
+  private int exportedSeek;
+  private boolean scheduledSeek;
+  private void exportSeek(int level, Bitmap left, Bitmap right) {
+    if (!BuildConfig.DIAGNOSTICS || exportedSeek >= level) return;
+    int previous = exportedSeek;
+    try {
+      Bitmap a = left == null ? null : left.copy(Bitmap.Config.ARGB_8888, false);
+      Bitmap b = right == null ? null : right.copy(Bitmap.Config.ARGB_8888, false);
+      if (level > 1 && (a == null || b == null)) return;
+      int[] ids = {shortSeek.back, shortSeek.forward, longSeek.back, longSeek.forward};
+      exportedSeek = level;
+      RunLog.exportSeek(mod, context, level == 3 ? "dynamic" : level == 2 ? "candidate" : "session",
+          ids, a, b, () -> {
+            if (exportedSeek == level) exportedSeek = previous;
+            scheduledSeek = false;
+          });
+    } catch (RuntimeException e) {
+      exportedSeek = previous;
+      mod.trace("Seek capture failed: " + FacebookModule.reason(e));
+    }
+  }
+
   private void requestFive() {
     if (session == null || service == null || pendingFive != null || backFive != null
-        || seekSeconds() != 5 || SystemClock.elapsedRealtime() < nextIconAttempt) return;
+        || (seekSeconds() != 5 && !(BuildConfig.DIAGNOSTICS && exportedSeek < 3))
+        || SystemClock.elapsedRealtime() < nextIconAttempt) return;
     Object factory = provider.get(), account = user.get();
     if (factory == null || account == null) return;
     nextIconAttempt = SystemClock.elapsedRealtime() + 30000;
@@ -313,6 +338,7 @@ final class MediaBridge {
         if (a != longSeek.back && b != longSeek.forward && checkedIcons(a, b) != null
             && portableArrow(a) && portableArrow(b)) {
           shortSeek = new SeekIcons(a, b);
+          if (BuildConfig.DIAGNOSTICS) exportSeek(1, null, null);
           lastNotification = "";
           return;
         }
@@ -407,10 +433,12 @@ final class MediaBridge {
           return;
         }
         if (!hasCenterInk(images[0]) || !hasCenterInk(images[1])) {
+          if (BuildConfig.DIAGNOSTICS) exportSeek(2, images[0], images[1]);
           main.removeCallbacks(this);
           main.postDelayed(this, 350);
           return;
         }
+        if (BuildConfig.DIAGNOSTICS) exportSeek(3, images[0], images[1]);
         mod.trace("5s pair has visible center marks");
         close();
         android.graphics.drawable.Icon back = android.graphics.drawable.Icon.createWithBitmap(images[0]);
@@ -707,7 +735,11 @@ final class MediaBridge {
     if (session == null) return;
     if (!playback.syncIdentity()) return;
     int seconds = seekSeconds();
-    if (seconds == 5) requestFive();
+    if (BuildConfig.DIAGNOSTICS && !scheduledSeek) {
+      scheduledSeek = true;
+      main.postDelayed(() -> exportSeek(1, null, null), 15000);
+    }
+    if (seconds == 5 || (BuildConfig.DIAGNOSTICS && exportedSeek < 3)) requestFive();
     boolean playing = playback.isPlaying();
     long actions =
         PlaybackState.ACTION_PLAY
