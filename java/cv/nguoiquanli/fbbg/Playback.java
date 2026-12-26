@@ -190,12 +190,16 @@ final class Playback {
             mod.trace("Ignored autoplay from the outgoing Reel");
             return null;
           }
+          forgetPause(target);
+          checkHeldPause(target);
           if (ready) gesture.beforePlay(target);
           Object result = call.proceed();
           main.post(
               () -> {
-                if (ready && Boolean.TRUE.equals(invoke(playing, target)))
+                if (ready && Boolean.TRUE.equals(invoke(playing, target))) {
+                  checkHeldPause(target);
                   gesture.beforePlay(target);
+                }
                 candidate(target).lastPlay = SystemClock.elapsedRealtime();
                 if (target == player) userPaused = false;
                 queueScan();
@@ -223,6 +227,7 @@ final class Playback {
           String pausedId = target == player ? id : null;
           boolean autoPause = pausedId != null && cause.equals("BY_AUTOPLAY")
               && !background && !userPaused && !Boolean.TRUE.equals(reading.get());
+          if (!autoPause) forgetPause(target);
           boolean sheetPause = pausedId != null && !background && !userPaused
               && !Boolean.TRUE.equals(reading.get())
               && (cause.equals("BY_DIALOG") || cause.equals("BY_DIALOG_WITH_SNAPSHOT")
@@ -237,6 +242,7 @@ final class Playback {
             if (!Boolean.TRUE.equals(reading.get()) && gesture.keepPlaying(cause, call.arg(0)))
               return null;
           }
+          if (autoPause && holdAutoplay(target, pausedId, call.arg(0))) return null;
           Object result = call.proceed();
           if (Boolean.TRUE.equals(reading.get())) return result;
           main.post(
@@ -272,6 +278,7 @@ final class Playback {
         r.method("release"),
         call -> {
           Object target = call.receiver();
+          forgetPause(target);
           String releaseReason = BuildConfig.DIAGNOSTICS ? String.valueOf(call.arg(0)) : null;
           String releasedId = target == player ? id : null;
           if (BuildConfig.DIAGNOSTICS && releasedId != null && background) {
@@ -471,6 +478,7 @@ final class Playback {
   void setBackground(boolean value) {
     if (value != background) {
       clearFeed();
+      heldPause.set(null);
       background = value;
       backgroundSince = value ? SystemClock.elapsedRealtime() : 0;
       mod.trace("Background=" + value);
@@ -601,6 +609,77 @@ final class Playback {
   private boolean obscured;
   private float feedX, feedY;
   private WeakReference<ViewGroup> swipeList = new WeakReference<>(null);
+
+  // Hold only the native autoplay decision. A genuine handoff must still stop the old audio.
+  private static final class HeldPause {
+    final Object target, cause;
+    final String media;
+
+    HeldPause(Object target, String media, Object cause) {
+      this.target = target;
+      this.media = media;
+      this.cause = cause;
+    }
+  }
+
+  private final java.util.concurrent.atomic.AtomicReference<HeldPause> heldPause =
+      new java.util.concurrent.atomic.AtomicReference<>();
+
+  private void forgetPause(Object target) {
+    HeldPause held = heldPause.get();
+    if (held != null && held.target == target) heldPause.compareAndSet(held, null);
+  }
+
+  private boolean onCurrentPage(Object target) {
+    ViewGroup list = next.gesturePager(target);
+    View view = boundView(target);
+    Rect bounds = new Rect();
+    if (!inViewport(view, bounds)) return false;
+    if (list == null) return !view.hasWindowFocus() || coveredByOpaqueSibling(view, bounds);
+    View page = ReelNext.pageIn(candidates.get(target), list);
+    return ReelGesture.centered(list, page)
+        && (long) bounds.width() * bounds.height() * 2 >= (long) view.getWidth() * view.getHeight();
+  }
+
+  private boolean holdAutoplay(Object target, String media, Object cause) {
+    if (!ready || background || userPaused || target != player || next.pending()
+        || SystemClock.elapsedRealtime() < leavingUntil || touchInProgress) return false;
+    boolean ui = Looper.myLooper() == Looper.getMainLooper();
+    if (ui && (resumedActivity == null || !onCurrentPage(target) || !syncIdentity())) return false;
+    HeldPause held = new HeldPause(target, media, cause);
+    heldPause.set(held);
+    // Never traverse Android views on a player thread.
+    if (!main.post(() -> {
+      if (heldPause.get() != held) return;
+      checkHeldPause(null);
+      if (heldPause.get() == held) {
+        autoId = null;
+        mod.trace("Prevented autoplay pause on current page");
+        queueScan();
+      }
+    })) {
+      heldPause.compareAndSet(held, null);
+      return false;
+    }
+    return true;
+  }
+
+  private void checkHeldPause(Object incoming) {
+    HeldPause held = heldPause.get();
+    if (held == null || Looper.myLooper() != Looper.getMainLooper()) return;
+    if (!ready || background || userPaused || !held.media.equals(identity(held.target))) {
+      heldPause.compareAndSet(held, null);
+      return;
+    }
+    if (held.target == player && (resumedActivity == null || SystemClock.elapsedRealtime() < leavingUntil))
+      return;
+    if (held.target == player && onCurrentPage(held.target)
+        && (incoming == null || incoming == held.target || !onCurrentPage(incoming))) return;
+    if (heldPause.compareAndSet(held, null) && Boolean.TRUE.equals(invoke(playing, held.target))) {
+      mod.trace("Released autoplay pause on page exit");
+      invoke(pause, held.target, held.cause);
+    }
+  }
 
   // Facebook can send BY_AUTOPLAY after the incoming page has already won selection.
   // Follow the actual view, including feed viewers that report a Reels origin.
@@ -743,6 +822,7 @@ final class Playback {
   }
 
   void scan() {
+    checkHeldPause(null);
     if (foregroundGesture()) {
       if (!touchInProgress) queueScan();
       return;
@@ -880,6 +960,7 @@ final class Playback {
       };
 
   void select(Object target, String media) {
+    if (target != null && target != player) checkHeldPause(target);
     next.selectedInForeground(target, media);
     if (player == target && Objects.equals(id, media)) return;
     mod.trace(
