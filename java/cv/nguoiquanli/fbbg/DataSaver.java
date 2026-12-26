@@ -19,7 +19,6 @@ final class DataSaver {
       Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
   final Set<Object> queued =
       Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-  volatile Boolean preference;
 
   DataSaver(FacebookModule mod, Playback p, Reflect r) throws Exception {
     this.mod = mod;
@@ -29,20 +28,14 @@ final class DataSaver {
     evaluatorHolder = r.field("saverEvaluatorHolder");
     managerHolder = r.field("saverHolder");
     getter = r.method("saverEvaluatorGetter");
-    mod.hookSafe(
-        r.method("saverGetter"),
-        c -> {
-          Object result = c.proceed();
-          preference = (Boolean) result;
-          return wanted() || (Boolean) result;
-        });
+    // Never expose a synthetic preference to newly created players.
+    // Only override observed caches that we can restore.
     mod.hookSafe(
         r.method("saverChanged"),
         c -> {
           synchronized (originals) {
             boolean requested = (Boolean) c.arg(0);
             Object result = c.proceed();
-            preference = requested;
             Object cache = managerHolder.get(c.receiver());
             if (cache != null) {
               if (originals.containsKey(cache)) originals.put(cache, requested);
@@ -85,7 +78,7 @@ final class DataSaver {
     synchronized (originals) {
       if (wanted()) {
         if (!originals.containsKey(cache))
-          originals.put(cache, preference != null ? preference : flag.getBoolean(cache));
+          originals.put(cache, flag.getBoolean(cache));
         if (!flag.getBoolean(cache)) flag.setBoolean(cache, true);
       } else {
         Boolean original = originals.get(cache);
