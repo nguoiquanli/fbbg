@@ -21,7 +21,7 @@ final class Playback {
   final Handler main = new Handler(Looper.getMainLooper());
   final Method play, pause, playing, params, position, seek, speed;
   final Field videoId, durationField;
-  final Object reason;
+  final Object reason, exitReason;
   final ReelNext next = new ReelNext(this);
   final Map<Object, Candidate> candidates = Collections.synchronizedMap(new WeakHashMap<>());
   final ThreadLocal<Boolean> reading = new ThreadLocal<>();
@@ -121,6 +121,12 @@ final class Playback {
             .filter(value -> ((Enum<?>) value).name().equals("BY_USER"))
             .findFirst()
             .get();
+    // Leaving a surface is not a manual pause. Facebook can carry BY_USER to the next item.
+    exitReason =
+        Arrays.stream(pause.getParameterTypes()[0].getEnumConstants())
+            .filter(value -> ((Enum<?>) value).name().equals("BY_AUTOPLAY"))
+            .findFirst()
+            .orElse(reason);
   }
 
   private static Method optional(Reflect r, String role) throws Exception {
@@ -214,6 +220,7 @@ final class Playback {
                       && cause.equals("BY_USER")
                       && target == departingPlayer))
               && Objects.equals(id, identity(target))) return null;
+          String pausedId = target == player ? id : null;
           boolean departed =
               target == departingPlayer && SystemClock.elapsedRealtime() < leavingUntil;
           if (target == player && !background && gesture.isCurrent(target)) {
@@ -232,6 +239,8 @@ final class Playback {
                   if (background) resumeDeparture();
                 }
                 if (target == player
+                    && pausedId != null
+                    && pausedId.equals(id)
                     && (cause.equals("BY_USER") || cause.equals("BY_MANUAL_CLICK_PAUSE"))) {
                   userPaused = true;
                   transition();
@@ -476,13 +485,19 @@ final class Playback {
     return resumedActivity != null && owner != null && resumedActivity != owner;
   }
 
+  // A sheet can cover the entire video without removing it from the viewport.
+  // Exclude covered views from selection, but require actual departure to stop the player.
+  private boolean inViewport(View view, Rect bounds) {
+    return view != null
+        && view.isAttachedToWindow()
+        && view.isShown()
+        && view.getWindowVisibility() == View.VISIBLE
+        && !otherActivity(view)
+        && view.getGlobalVisibleRect(bounds);
+  }
+
   private long visibleArea(View view, Rect bounds) {
-    if (view == null
-        || !view.isAttachedToWindow()
-        || !view.isShown()
-        || view.getWindowVisibility() != View.VISIBLE
-        || otherActivity(view)
-        || !view.getGlobalVisibleRect(bounds)) return 0;
+    if (!inViewport(view, bounds)) return 0;
     if (foregroundSettled() && coveredByOpaqueSibling(view, bounds)) return 0;
     return (long) bounds.width() * bounds.height();
   }
@@ -526,7 +541,7 @@ final class Playback {
 
   private boolean pauseLeavingPlayer(Object old, String why) {
     if (!Boolean.TRUE.equals(invoke(playing, old))) return true;
-    invoke(pause, old, reason);
+    invoke(pause, old, exitReason);
     boolean stopped = !Boolean.TRUE.equals(invoke(playing, old));
     mod.trace("Foreground player exit " + why + ", stopped=" + stopped);
     return stopped;
@@ -556,7 +571,14 @@ final class Playback {
     if (checkForeground && player != null) {
       View currentView = boundView(player);
       long now = SystemClock.elapsedRealtime();
-      if (currentView != null && visibleArea(currentView, bounds) == 0) {
+      if (currentView != null
+          && !otherActivity(currentView)
+          && currentView.isAttachedToWindow()
+          && !currentView.hasWindowFocus()) {
+        hiddenSince = 0;
+        if (bridge != null && syncIdentity()) publish();
+        return;
+      } else if (currentView != null && !inViewport(currentView, bounds)) {
         if (hiddenSince == 0) hiddenSince = now;
         if ((otherActivity(currentView) || now - hiddenSince >= 450)
             && pauseLeavingPlayer(player, "viewer left the foreground")) select(null, null);
