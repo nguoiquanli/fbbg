@@ -336,11 +336,41 @@ final class MediaBridge {
       mod.trace("Seek icon provider unavailable: " + e.getClass().getSimpleName());
     }
     if (longSeek == null) longSeek = viewerIcons(10);
-    if (shortSeek == null || shortSeek.back == longSeek.back || shortSeek.forward == longSeek.forward)
-      shortSeek = viewerIcons(5);
+    if (shortSeek == null) shortSeek = viewerIcons(5);
+    if (shortSeek != DEFAULT_SEEK
+        && (shortSeek.back == longSeek.back || shortSeek.forward == longSeek.forward))
+      shortSeek = shortArrows();
     mod.trace("Session seek IDs 10s=" + Integer.toHexString(longSeek.back) + "/"
         + Integer.toHexString(longSeek.forward) + " 5s=" + Integer.toHexString(shortSeek.back)
         + "/" + Integer.toHexString(shortSeek.forward));
+  }
+
+  // SystemUI loads session resource IDs outside Facebook. AppRedrawableDrawable
+  // XML can inflate inside Facebook yet fail for just one direction in SystemUI.
+  private boolean portableArrow(int id) {
+    android.util.TypedValue value = new android.util.TypedValue();
+    try {
+      context.getResources().getValue(id, value, true);
+      if (value.string == null) return false;
+      String path = value.string.toString();
+      return path.endsWith(".png") || path.endsWith(".webp");
+    } catch (android.content.res.Resources.NotFoundException e) {
+      return false;
+    }
+  }
+
+  private SeekIcons shortArrows() {
+    for (String suffix : new String[] {"outline_24", "filled_20", "outline_20"}) {
+      SeekIcons pair = namedPair("fb_ic_refresh_left_" + suffix,
+          "fb_ic_refresh_right_" + suffix, "drawable.2");
+      if (pair != null && portableArrow(pair.back) && portableArrow(pair.forward)
+          && (longSeek == null || (pair.back != longSeek.back && pair.forward != longSeek.forward))) {
+        mod.trace("5s session arrow pair " + suffix);
+        return pair;
+      }
+    }
+    mod.trace("No portable Facebook 5s arrow pair");
+    return DEFAULT_SEEK;
   }
 
   private SeekIcons viewerIcons(int seconds) {
@@ -353,6 +383,7 @@ final class MediaBridge {
       SeekIcons result = namedPair(pair[0], pair[1], "drawable");
       if (result != null) return result;
     }
+    if (seconds == 5) return shortArrows();
     SeekIcons arrows = namedPair("fb_ic_refresh_left_filled_24", "fb_ic_refresh_right_filled_24", "drawable.2");
     if (arrows != null) return arrows;
     mod.trace("Using Android seek icons for " + seconds + "s");
@@ -409,8 +440,8 @@ final class MediaBridge {
             }
 
             public void onCustomAction(String action, Bundle extras) {
-              if ("fbbg.back".equals(action)) onRewind();
-              else if ("fbbg.forward".equals(action)) onFastForward();
+              if ("fbbg.back".equals(action) || "fbbg.back.5".equals(action)) onRewind();
+              else if ("fbbg.forward".equals(action) || "fbbg.forward.5".equals(action)) onFastForward();
               else if ("fbbg.previous".equals(action)) playback.skipPrevious();
               else if ("fbbg.skip".equals(action)) playback.skipNext();
             }
@@ -459,8 +490,8 @@ final class MediaBridge {
     // Legacy SystemUI fills inner left/right, then outer left/right. Distinct
     // rewind and forward icons belong next to Play; video navigation stays outside.
     if (playback.seek != null && playback.position != null) {
-      state.addCustomAction("fbbg.back", "−" + seconds + " giây", icons(seconds).back);
-      state.addCustomAction("fbbg.forward", "+" + seconds + " giây", icons(seconds).forward);
+      state.addCustomAction(seconds == 5 ? "fbbg.back.5" : "fbbg.back", "−" + seconds + " giây", icons(seconds).back);
+      state.addCustomAction(seconds == 5 ? "fbbg.forward.5" : "fbbg.forward", "+" + seconds + " giây", icons(seconds).forward);
     }
     if (playback.next.showNavigation()) {
       state.addCustomAction("fbbg.previous", previousLabel(), android.R.drawable.ic_media_previous);
