@@ -21,6 +21,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Check viewer playback policy
+        run: |
+          javac -d "$RUNNER_TEMP/viewer-test" java/cv/nguoiquanli/fbbg/ViewerPolicy.java tests/ViewerPolicyTest.java
+          java -ea -cp "$RUNNER_TEMP/viewer-test" cv.nguoiquanli.fbbg.ViewerPolicyTest
       - name: Install Android SDK components
         run: |
           set -euo pipefail
@@ -75,9 +79,10 @@ jobs:
           tag="${manifest[1]}-$version"
           title="$label $version"
           printf '%s\n' '## Changes' '' \
-            '- Keep News Feed videos behind the foreground viewer from taking over playback.' \
-            '- Limit recovery after menus and reverse swipes to the centered page of the active viewer. Cancel stale retries when Facebook pauses all players or leaves the activity.' \
-            '- Include local player and pager identifiers in debug logs to diagnose unexpected transitions.' \
+            '- Use the same recovery checks for both swipe directions in the Facebook video viewer.' \
+            '- Track visibility pauses on the incoming video even when playback selection has not caught up.' \
+            '- Stop playback on outgoing pages and discard stale player bindings when Facebook reuses a view.' \
+            '- Consolidate menu and swipe recovery to avoid duplicate play requests and respect manual pauses.' \
             '' 'Some Android media panels only accept icons from the playback app. They may show plain arrows for 5-second seeks. No SystemUI hook is required.' '' > "$RUNNER_TEMP/changes.md"
           release_apk=build/FacebookBackgroundPlayback.apk
           debug_apk=build/FacebookBackgroundPlayback-debug.apk
