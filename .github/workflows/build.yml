@@ -11,52 +11,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  notes:
-    if: github.event.before == 'c5cc761b210ce227c524c00028f36dd59cd92cb9' && github.repository == 'nguoiquanli/fbbg'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - name: Edit and verify 5.2.4 release descriptions only
-        env:
-          SOURCE_TOKEN: ${{ github.token }}
-          MIRROR_TOKEN: ${{ secrets.LSPOSED_REPO_SYNC }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' '## Changes' '' \
-            '- Improve News Feed playback when swiping in either direction or closing comments, the share sheet, or the options menu.' \
-            '- Prevent overlapping audio between videos and reduce vertical jumps on short videos.' \
-            '' 'Some Android media panels only accept icons from the playback app. They may show plain arrows for 5-second seeks. Use nql-patches to handle that issue.' '' > "$RUNNER_TEMP/changes.md"
-          python3 - <<'PY'
-          import os, subprocess, json, pathlib
-          prefix = (pathlib.Path(os.environ['RUNNER_TEMP']) / 'changes.md').read_text()
-          tag = '2147483647-5.2.4'
-          def api(repo, token, path, body=None):
-              cmd = ['gh', 'api', 'repos/' + repo + '/' + path]
-              if body is not None:
-                  cmd += ['--method', 'PATCH', '--input', '-']
-              return json.loads(subprocess.check_output(cmd, env={'GH_TOKEN': token, 'PATH': os.environ['PATH'], 'HOME': os.environ['HOME']},
-                  input=None if body is None else json.dumps({'body': body}).encode()))
-          def signature(r):
-              return r['id'], r['name'], r['tag_name'], sorted((a['id'], a['name'], a['size'], a['digest']) for a in r['assets'])
-          for repo, token, marker in [('nguoiquanli/fbbg', os.environ['SOURCE_TOKEN'], 'Commit '),
-                                      ('Xposed-Modules-Repo/cv.nguoiquanli.fbbg', os.environ['MIRROR_TOKEN'], 'Official signed APK')]:
-              path = 'releases/tags/' + tag
-              old = api(repo, token, path)
-              assert old['tag_name'] == tag and old['assets']
-              text = old['body'].replace('\r\n', '\n')
-              tail = text[text.index('\n' + marker) + 1:]
-              assert 'SHA-256' in tail
-              body = prefix + tail
-              if text != body:
-                  api(repo, token, 'releases/' + str(old['id']), body)
-              current = api(repo, token, path)
-              assert signature(old) == signature(current)
-              assert current['body'].replace('\r\n', '\n').strip() == body.strip()
-              print('Verified', repo, tag, 'unchanged assets:', len(current['assets']))
-              print(prefix)
-          PY
   release:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
