@@ -79,10 +79,9 @@ jobs:
           tag="${manifest[1]}-$version"
           title="$label $version"
           printf '%s\n' '## Changes' '' \
-            '- Use the same recovery checks for both swipe directions in the Facebook video viewer.' \
-            '- Track visibility pauses on the incoming video even when playback selection has not caught up.' \
-            '- Stop playback on outgoing pages and discard stale player bindings when Facebook reuses a view.' \
-            '- Consolidate menu and swipe recovery to avoid duplicate play requests and respect manual pauses.' \
+            '- Wait for the outgoing player to stop before starting another page during a swipe.' \
+            '- Keep track of the current video while the viewer changes layout after closing comments or a menu.' \
+            '- Compensate for small vertical shifts on short videos during panel transitions. Leave full-height videos and intentional resizing alone.' \
             '' 'Some Android media panels only accept icons from the playback app. They may show plain arrows for 5-second seeks. No SystemUI hook is required.' '' > "$RUNNER_TEMP/changes.md"
           release_apk=build/FacebookBackgroundPlayback.apk
           debug_apk=build/FacebookBackgroundPlayback-debug.apk

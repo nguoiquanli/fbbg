@@ -10,6 +10,18 @@ final class ViewerPolicy {
   private int top;
   private long since, claimedAt;
 
+  static boolean canStart(boolean centered, boolean siblingPlaying, long visibleArea) {
+    return centered && !siblingPlaying && visibleArea > 0;
+  }
+
+  static boolean panelShift(int dx, int dy, int limit) {
+    return Math.abs(dx) <= 2 && Math.abs(dy) <= limit;
+  }
+
+  static boolean followsVisibility(String cause, boolean sameVideo, long gap) {
+    return "BY_PLAYER".equals(cause) && sameVideo && gap >= 0 && gap <= 300;
+  }
+
   static boolean vertical(float dx, float dy, int slop) {
     return Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 2 * slop;
   }

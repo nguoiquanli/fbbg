@@ -3,6 +3,19 @@ package cv.nguoiquanli.fbbg;
 
 public final class ViewerPolicyTest {
   public static void main(String[] args) {
+    assert ViewerPolicy.followsVisibility("BY_PLAYER", true, 10);
+    assert !ViewerPolicy.followsVisibility("BY_PLAYER", false, 10);
+    assert !ViewerPolicy.followsVisibility("BY_PLAYER", true, 350);
+    assert !ViewerPolicy.followsVisibility("BY_USER", true, 10);
+    assert !ViewerPolicy.followsVisibility("BY_AUDIO_FOCUS_LOSS_PAUSE", true, 10);
+    assert !ViewerPolicy.canStart(false, false, 32000);
+    assert !ViewerPolicy.canStart(true, true, 32000);
+    assert !ViewerPolicy.canStart(true, false, 0);
+    assert ViewerPolicy.canStart(true, false, 32000);
+    assert ViewerPolicy.panelShift(0, -24, 72);
+    assert ViewerPolicy.panelShift(0, 24, 72);
+    assert !ViewerPolicy.panelShift(0, 960, 72);
+    assert !ViewerPolicy.panelShift(30, 5, 72);
     for (int sign : new int[] {-1, 1}) {
       assert ViewerPolicy.vertical(10, sign * 100, 8);
       assert !ViewerPolicy.vertical(120, sign * 100, 8);
