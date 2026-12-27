@@ -75,9 +75,9 @@ jobs:
           tag="${manifest[1]}-$version"
           title="$label $version"
           printf '%s\n' '## Changes' '' \
-            '- Handle News Feed pauses triggered by Share and More options menus.' \
-            '- Give the centered video priority when swiping back after closing a menu. An autoplay pause from the outgoing video can no longer block that check.' \
-            '- Check page stability, manual pauses and competing playback before resuming a stopped video.' \
+            '- Keep News Feed videos behind the foreground viewer from taking over playback.' \
+            '- Limit recovery after menus and reverse swipes to the centered page of the active viewer. Cancel stale retries when Facebook pauses all players or leaves the activity.' \
+            '- Include local player and pager identifiers in debug logs to diagnose unexpected transitions.' \
             '' 'Some Android media panels only accept icons from the playback app. They may show plain arrows for 5-second seeks. No SystemUI hook is required.' '' > "$RUNNER_TEMP/changes.md"
           release_apk=build/FacebookBackgroundPlayback.apk
           debug_apk=build/FacebookBackgroundPlayback-debug.apk

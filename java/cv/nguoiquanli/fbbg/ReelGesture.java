@@ -171,7 +171,7 @@ final class ReelGesture {
         touching = false;
         if ((vertical || deferredAutoplay) && target != null) {
           settleDeadline = android.os.SystemClock.elapsedRealtime() + 1500;
-          playback.main.postDelayed(settled, 160);
+          playback.main.postDelayed(settled, 210);
         } else clear();
         break;
       case MotionEvent.ACTION_POINTER_DOWN:
@@ -238,7 +238,7 @@ final class ReelGesture {
     playback.mod.trace("Reels drag settled, matching paused player=" + (candidate != null));
     old = candidate;
     clear();
-    if (canResume) {
+    if (canResume && playback.canResumeViewer(old, list)) {
       playback.invoke(playback.play, old, playback.reason);
       playback.mod.trace("Resumed same Reel after canceled drag");
       playback.queueScan();
