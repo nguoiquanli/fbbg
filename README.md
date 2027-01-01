@@ -4,7 +4,7 @@
 
 <h1 align="center">Facebook Background Playback</h1>
 
-<p align="center">Keep Facebook videos and Reels playing when you switch apps or lock your screen.<br>Supports a wide range of Facebook builds up to the latest version v589.0.0.103.55.</p>
+<p align="center">Keep Facebook videos and Reels playing when you switch apps or lock your screen.<br>Supports a wide range of Facebook builds up to the latest version.</p>
 
 <p align="center">
   <a href="https://github.com/nguoiquanli/fbbg/releases/latest">Download</a> ·
